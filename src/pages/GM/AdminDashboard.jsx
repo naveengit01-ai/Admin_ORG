@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { motion } from "framer-motion";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { motion, AnimatePresence } from "framer-motion";
 import { useNavigate } from "react-router-dom";
 import { BASE_URL } from "../../api.js";
 
@@ -44,12 +44,12 @@ const StatIcon = ({ type }) => {
 
   return (
     <svg
-      width="25"
-      height="25"
+      width="24"
+      height="24"
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth="1.7"
+      strokeWidth="1.8"
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
@@ -74,7 +74,6 @@ const formatNumber = (value) => {
 const getAdminFromStorage = () => {
   try {
     const storedAdmin = localStorage.getItem("admin");
-
     return storedAdmin ? JSON.parse(storedAdmin) : null;
   } catch {
     return null;
@@ -82,14 +81,6 @@ const getAdminFromStorage = () => {
 };
 
 const DIRECTORY_ENDPOINT = "/admin/dashboard/directory";
-
-const extractRecords = (result, key) => {
-  if (Array.isArray(result?.[key])) return result[key];
-  if (Array.isArray(result?.data?.[key])) return result.data[key];
-  if (Array.isArray(result?.data)) return result.data;
-  if (Array.isArray(result?.results)) return result.results;
-  return [];
-};
 
 const personName = (person) => {
   const first = person?.first_name || person?.firstName || "";
@@ -135,16 +126,19 @@ export default function AdminDashboard() {
   const [directoryTab, setDirectoryTab] = useState("users");
   const [responsibilitiesOpen, setResponsibilitiesOpen] = useState(false);
   const [directorySearch, setDirectorySearch] = useState("");
+
   const [directoryData, setDirectoryData] = useState({
     users: [],
     admins: [],
     riders: [],
   });
+
   const [directoryLoading, setDirectoryLoading] = useState({
     users: false,
     admins: false,
     riders: false,
   });
+
   const [directoryErrors, setDirectoryErrors] = useState({
     users: "",
     admins: "",
@@ -153,7 +147,10 @@ export default function AdminDashboard() {
 
   const adminToken = localStorage.getItem("adminToken");
 
-  const role = String(admin?.user_type || "").toLowerCase();
+  // Change B: Read the role accurately from either role or user_type
+  const role = String(
+    admin?.role || admin?.user_type || ""
+  ).toLowerCase();
 
   const displayName =
     admin?.name ||
@@ -191,22 +188,15 @@ export default function AdminDashboard() {
     setError("");
 
     try {
-      const response = await fetch(
-        `${BASE_URL}/admin/dashboard/overview`,
-        {
-          method: "GET",
-          headers: {
-            Authorization: `Bearer ${adminToken}`,
-            Accept: "application/json",
-          },
-        }
-      );
+      const response = await fetch(`${BASE_URL}/admin/dashboard/overview`, {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${adminToken}`,
+          Accept: "application/json",
+        },
+      });
 
-      // Read the response as text first.
-      // This prevents JSON.parse from crashing when the server
-      // returns an HTML error page.
       const responseText = await response.text();
-
       let result;
 
       try {
@@ -215,19 +205,16 @@ export default function AdminDashboard() {
         if (response.status === 401) {
           throw new Error("Your session has expired. Please log in again.");
         }
-
         if (response.status === 403) {
           throw new Error("You don't have permission to view these reports.");
         }
-
         if (response.status === 404) {
           throw new Error(
-            "Dashboard API endpoint not found. Check whether GET /admin/reports/overview exists in your backend."
+            "Dashboard overview endpoint not found. Verify GET /admin/dashboard/overview exists."
           );
         }
-
         throw new Error(
-          `The backend returned a non-JSON response (HTTP ${response.status}). Check the backend URL and API route.`
+          `The backend returned a non-JSON response (HTTP ${response.status}).`
         );
       }
 
@@ -235,11 +222,9 @@ export default function AdminDashboard() {
         if (response.status === 401) {
           throw new Error("Your session has expired. Please log in again.");
         }
-
         if (response.status === 403) {
           throw new Error("You don't have permission to view these reports.");
         }
-
         throw new Error(
           result.message ||
             result.error ||
@@ -247,8 +232,6 @@ export default function AdminDashboard() {
         );
       }
 
-      // Support common response structures without assuming
-      // a particular database schema.
       const dashboardData =
         result.data ||
         result.stats ||
@@ -264,113 +247,138 @@ export default function AdminDashboard() {
     }
   }, [adminToken]);
 
-const fetchDirectory = useCallback(async () => {
-  setDirectoryLoading({
-    users: true,
-    admins: true,
-    riders: true,
-  });
+  const fetchDirectory = useCallback(async () => {
+    setDirectoryLoading({
+      users: true,
+      admins: true,
+      riders: true,
+    });
 
-  setDirectoryErrors({
-    users: "",
-    admins: "",
-    riders: "",
-  });
+    setDirectoryErrors({
+      users: "",
+      admins: "",
+      riders: "",
+    });
 
-  try {
-    if (!adminToken) {
-      throw new Error("Your session has expired. Please log in again.");
-    }
+    try {
+      if (!adminToken) {
+        throw new Error("Your session has expired. Please log in again.");
+      }
 
-    const response = await fetch(
-      `${BASE_URL}/admin/dashboard/directory`,
-      {
+      const response = await fetch(`${BASE_URL}${DIRECTORY_ENDPOINT}`, {
         method: "GET",
         headers: {
           Authorization: `Bearer ${adminToken}`,
           Accept: "application/json",
         },
+      });
+
+      const result = await response.json().catch(() => ({}));
+
+      if (!response.ok) {
+        throw new Error(
+          result.message || `Unable to load directory (HTTP ${response.status}).`
+        );
       }
-    );
 
-    const result = await response.json();
+      const usersList = Array.isArray(result.data?.users)
+        ? result.data.users
+        : Array.isArray(result.users)
+        ? result.users
+        : [];
 
-    if (!response.ok) {
-      throw new Error(
-        result.message ||
-          `Unable to load directory (HTTP ${response.status}).`
-      );
+      const adminsList = Array.isArray(result.data?.admins)
+        ? result.data.admins
+        : Array.isArray(result.admins)
+        ? result.admins
+        : [];
+
+      const ridersList = Array.isArray(result.data?.riders)
+        ? result.data.riders
+        : Array.isArray(result.riders)
+        ? result.riders
+        : [];
+
+      setDirectoryData({
+        users: usersList,
+        admins: adminsList,
+        riders: ridersList,
+      });
+    } catch (err) {
+      console.error("Directory API Error:", err);
+      const message = err.message || "Unable to load directory.";
+      setDirectoryErrors({
+        users: message,
+        admins: message,
+        riders: message,
+      });
+    } finally {
+      setDirectoryLoading({
+        users: false,
+        admins: false,
+        riders: false,
+      });
     }
-
-    if (
-      result.status !== "success" ||
-      !Array.isArray(result.data?.users) ||
-      !Array.isArray(result.data?.admins) ||
-      !Array.isArray(result.data?.riders)
-    ) {
-      throw new Error(
-        "The backend must return users, admins, and riders arrays."
-      );
-    }
-
-    // Update all three lists from one API request.
-    setDirectoryData({
-      users: result.data.users,
-      admins: result.data.admins,
-      riders: result.data.riders,
-    });
-
-    console.log("Directory loaded successfully:", {
-      users: result.data.users.length,
-      admins: result.data.admins.length,
-      riders: result.data.riders.length,
-    });
-  } catch (error) {
-    console.error("Directory API Error:", error);
-
-    const message =
-      error.message || "Unable to load directory.";
-
-    setDirectoryErrors({
-      users: message,
-      admins: message,
-      riders: message,
-    });
-  } finally {
-    setDirectoryLoading({
-      users: false,
-      admins: false,
-      riders: false,
-    });
-  }
-}, [adminToken]);
-
-  useEffect(() => {
-  if (
-    admin &&
-    adminToken &&
-    (role === "gm" || role === "admin")
-  ) {
-    fetchDirectory();
-  }
-}, [admin, adminToken, role, fetchDirectory]);
+  }, [adminToken]);
 
   useEffect(() => {
     if (admin && adminToken && (role === "gm" || role === "admin")) {
-      fetchDirectory(directoryTab);
+      fetchDashboardStats();
+      fetchDirectory();
     }
-  }, [admin, adminToken, role, directoryTab, fetchDirectory]);
+  }, [admin, adminToken, role, fetchDashboardStats, fetchDirectory]);
 
   useEffect(() => {
     setDirectorySearch("");
   }, [directoryTab]);
 
-  const statCards = useMemo(
-    () => [
-      
-    ],
-    [stats]
-  );
+  // Derived dashboard statistics
+  const statCards = useMemo(() => {
+    return [
+      {
+        title: "Total Users",
+        value: stats.totalUsers ?? stats.users_count ?? stats.users ?? stats.total_users ?? 0,
+        description: "Registered community members",
+        icon: "users",
+        color: "blue",
+      },
+      {
+        title: "Active Riders",
+        value: stats.totalRiders ?? stats.riders_count ?? stats.riders ?? stats.active_riders ?? 0,
+        description: "Verified delivery fleet",
+        icon: "riders",
+        color: "violet",
+      },
+      {
+        title: "Occasion Donations",
+        value: stats.totalDonations ?? stats.donations_count ?? stats.donations ?? stats.total_donations ?? 0,
+        description: "Kindness & occasion gifts",
+        icon: "donations",
+        color: "emerald",
+      },
+      {
+        title: "Pending Requests",
+        value: stats.totalRequests ?? stats.requests_count ?? stats.requests ?? stats.pending_requests ?? 0,
+        description: "Requiring team attention",
+        icon: "requests",
+        color: "amber",
+      },
+      {
+        title: "Job Listings",
+        value: stats.totalJobs ?? stats.jobs_count ?? stats.jobs ?? 0,
+        description: "Opportunities posted",
+        icon: "jobs",
+        color: "cyan",
+      },
+      {
+        title: "Active Promotions",
+        value: stats.totalAds ?? stats.promotions_count ?? stats.ads ?? stats.promotions ?? 0,
+        description: "Live campaigns running",
+        icon: "ads",
+        color: "rose",
+      },
+    ];
+  }, [stats]);
 
   const actions = [
     {
@@ -411,164 +419,203 @@ const fetchDirectory = useCallback(async () => {
   }).format(new Date());
 
   return (
-    <div className="min-h-screen bg-[#f5f7fb] text-slate-900">
+    <div className="min-h-screen bg-[#f8fafc] text-slate-900 antialiased">
       <style>{`
         .dashboard-scrollbar::-webkit-scrollbar {
-          width: 6px;
+          width: 5px;
         }
-
         .dashboard-scrollbar::-webkit-scrollbar-thumb {
           background: #cbd5e1;
-          border-radius: 20px;
+          border-radius: 9999px;
         }
-
         .dashboard-card {
-          transition:
-            transform 220ms ease,
-            box-shadow 220ms ease,
-            border-color 220ms ease;
+          transition: all 260ms cubic-bezier(0.16, 1, 0.3, 1);
         }
-
         .dashboard-card:hover {
           transform: translateY(-4px);
-          box-shadow: 0 18px 40px rgba(15, 23, 42, 0.07);
+          box-shadow: 0 20px 35px -8px rgba(15, 23, 42, 0.08);
           border-color: #cbd5e1;
         }
       `}</style>
 
       <div className="flex min-h-screen">
-        {/* Sidebar */}
-        <aside className="dashboard-scrollbar fixed inset-y-0 left-0 z-30 hidden w-[255px] flex-col overflow-y-auto border-r border-slate-200 bg-white lg:flex">
-          <div className="flex h-[88px] items-center gap-3 border-b border-slate-100 px-7">
-            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-600 to-violet-600 text-lg font-black text-white shadow-lg shadow-indigo-200">
+        {/* ================================== */}
+        {/* SIDEBAR */}
+        {/* ================================== */}
+        <aside className="dashboard-scrollbar fixed inset-y-0 left-0 z-30 hidden w-[265px] flex-col overflow-y-auto border-r border-slate-200/80 bg-white/95 backdrop-blur-md lg:flex">
+          {/* Brand header */}
+          <div className="flex h-[88px] items-center gap-3.5 border-b border-slate-100 px-7">
+            <motion.div
+              whileHover={{ rotate: 5, scale: 1.05 }}
+              className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-600 via-indigo-600 to-violet-600 text-lg font-black text-white shadow-lg shadow-indigo-500/25"
+            >
               D
-            </div>
+            </motion.div>
 
             <div>
               <h1 className="text-xl font-black tracking-tight text-slate-900">
                 DWJD
               </h1>
-              <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-slate-400">
+              <p className="text-[10px] font-extrabold uppercase tracking-[0.22em] text-slate-400">
                 Administration
               </p>
             </div>
           </div>
 
-          <div className="px-4 py-7">
-            <p className="mb-3 px-3 text-[10px] font-extrabold uppercase tracking-[0.2em] text-slate-400">
+          {/* Navigation links */}
+          <div className="flex-1 px-4 py-6">
+            <p className="mb-2.5 px-3 text-[10px] font-extrabold uppercase tracking-[0.2em] text-slate-400">
               Workspace
             </p>
 
             <button
               onClick={() => navigate("/admin/dashboard")}
-              className="flex w-full items-center gap-3 rounded-xl bg-indigo-50 px-4 py-3.5 text-left text-sm font-bold text-indigo-700"
+              className="flex w-full items-center gap-3 rounded-xl bg-gradient-to-r from-indigo-50 to-indigo-100/50 px-4 py-3 text-left text-sm font-bold text-indigo-700 shadow-sm shadow-indigo-100"
             >
-              <span className="text-lg">▦</span>
-              Dashboard
+              <span className="text-base text-indigo-600">▦</span>
+              <span>Dashboard</span>
               <span className="ml-auto h-2 w-2 rounded-full bg-indigo-600" />
             </button>
 
-            <p className="mb-3 mt-8 px-3 text-[10px] font-extrabold uppercase tracking-[0.2em] text-slate-400">
+            <p className="mb-2.5 mt-7 px-3 text-[10px] font-extrabold uppercase tracking-[0.2em] text-slate-400">
               Management
             </p>
 
-            {actions.map((action) => (
-              <button
-                key={action.title}
-                onClick={() => navigate(action.route)}
-                className="mb-1.5 flex w-full items-center gap-3 rounded-xl px-4 py-3 text-left text-sm font-medium text-slate-500 transition hover:bg-slate-50 hover:text-slate-900"
-              >
-                <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-slate-100 text-sm">
-                  {action.icon}
-                </span>
-                {action.title}
-              </button>
-            ))}
+            <div className="space-y-1">
+              {actions.map((action) => (
+                <button
+                  key={action.title}
+                  onClick={() => navigate(action.route)}
+                  className="group flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-left text-sm font-medium text-slate-600 transition hover:bg-slate-50 hover:text-slate-900"
+                >
+                  <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-slate-100 text-xs text-slate-600 transition group-hover:bg-indigo-50 group-hover:text-indigo-600">
+                    {action.icon}
+                  </span>
+                  <span>{action.title}</span>
+                </button>
+              ))}
+            </div>
 
-            {/* Expandable Responsibilities menu */}
-            <button
-              type="button"
-              onClick={() => setResponsibilitiesOpen((open) => !open)}
-              aria-expanded={responsibilitiesOpen}
-              className={`mb-1.5 flex w-full items-center gap-3 rounded-xl px-4 py-3 text-left text-sm font-semibold transition ${
-                responsibilitiesOpen
-                  ? "bg-indigo-50 text-indigo-700"
-                  : "text-slate-500 hover:bg-slate-50 hover:text-slate-900"
-              }`}
-            >
-              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-slate-100 text-sm">
-                ☷
-              </span>
-              <span className="flex-1">Responsibilities</span>
-              <span className={`text-xs transition-transform ${responsibilitiesOpen ? "rotate-180" : ""}`}>
-                ▾
-              </span>
-            </button>
-
-            {responsibilitiesOpen && (
-              <div className="mb-3 ml-4 space-y-1 border-l-2 border-indigo-100 pl-3">
-                {[
-                  {
-                    title: "Create Promotion",
-                    icon: "✦",
-                    route: "/admin/create-promotion",
-                  },
-                  {
-                    title: "Create Rider",
-                    icon: "↗",
-                    route: "/admin/create-rider",
-                  },
-                ].map((item) => (
-                  <button
-                    key={item.title}
-                    type="button"
-                    onClick={() => navigate(item.route)}
-                    className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm text-slate-500 transition hover:bg-indigo-50 hover:text-indigo-700"
-                  >
-                    <span className="flex h-6 w-6 items-center justify-center rounded-md bg-slate-100 text-xs">
-                      {item.icon}
-                    </span>
-                    <span>{item.title}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <div className="mt-auto p-4">
-            <div className="rounded-2xl bg-gradient-to-br from-slate-900 to-indigo-950 p-5 text-white">
-              <div className="mb-3 flex h-9 w-9 items-center justify-center rounded-xl bg-white/10 text-lg">
-                ✦
-              </div>
-
-              <p className="text-sm font-bold">DWJD Control Center</p>
-
-              <p className="mt-1 text-xs leading-5 text-slate-300">
-                Manage your platform from one place.
+            {/* Expandable Responsibilities Menu */}
+            <div className="mt-7">
+              <p className="mb-2.5 px-3 text-[10px] font-extrabold uppercase tracking-[0.2em] text-slate-400">
+                Operations
               </p>
 
-              <div className="mt-4 flex items-center gap-2 text-[10px] font-semibold text-emerald-300">
-                <span className="h-2 w-2 rounded-full bg-emerald-400" />
-                Admin workspace
+              <button
+                type="button"
+                onClick={() => setResponsibilitiesOpen((open) => !open)}
+                aria-expanded={responsibilitiesOpen}
+                className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-left text-sm font-semibold transition ${
+                  responsibilitiesOpen
+                    ? "bg-indigo-50/80 text-indigo-700 shadow-sm"
+                    : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                }`}
+              >
+                <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-slate-100 text-xs text-slate-600">
+                  ☷
+                </span>
+                <span className="flex-1">Responsibilities</span>
+                <motion.span
+                  animate={{ rotate: responsibilitiesOpen ? 180 : 0 }}
+                  transition={{ duration: 0.2 }}
+                  className="text-xs text-slate-400"
+                >
+                  ▾
+                </motion.span>
+              </button>
+
+              <AnimatePresence>
+                {responsibilitiesOpen && (
+                  <motion.div
+                    initial={{ opacity: 0, height: 0 }}
+                    animate={{ opacity: 1, height: "auto" }}
+                    exit={{ opacity: 0, height: 0 }}
+                    transition={{ duration: 0.25, ease: "easeInOut" }}
+                    className="overflow-hidden"
+                  >
+                    <div className="my-2 ml-4 space-y-1 border-l-2 border-indigo-200 pl-3">
+                      {/* Change A: Responsibilities menu array with GM-only Occasion Donations */}
+                      {[
+                        {
+                          title: "Create Promotion",
+                          icon: "✦",
+                          route: "/admin/create-promotion",
+                        },
+                        {
+                          title: "Create Rider",
+                          icon: "↗",
+                          route: "/admin/create-rider",
+                        },
+
+                        // GM ONLY
+                        ...(role === "gm"
+                          ? [
+                              {
+                                title: "Occasion Donations",
+                                icon: "♥",
+                                route: "/admin/occasion-donations",
+                              },
+                            ]
+                          : []),
+                      ].map((item) => (
+                        <button
+                          key={item.title}
+                          type="button"
+                          onClick={() => navigate(item.route)}
+                          className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-xs font-semibold text-slate-600 transition hover:bg-indigo-50 hover:text-indigo-700"
+                        >
+                          <span className="flex h-6 w-6 items-center justify-center rounded-md bg-slate-100 text-[11px] text-slate-600">
+                            {item.icon}
+                          </span>
+                          <span>{item.title}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+          </div>
+
+          {/* Sidebar Footer */}
+          <div className="mt-auto p-4">
+            <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-slate-900 to-indigo-950 p-4 text-white shadow-xl shadow-slate-900/10">
+              <div className="absolute -right-4 -top-4 h-20 w-20 rounded-full bg-indigo-500/10 blur-xl" />
+              <div className="relative z-10">
+                <div className="mb-2 inline-flex h-8 w-8 items-center justify-center rounded-xl bg-white/10 text-xs">
+                  ✦
+                </div>
+                <p className="text-xs font-bold">DWJD Control Center</p>
+                <p className="mt-1 text-[11px] text-slate-300">
+                  Manage your platform from one place.
+                </p>
+
+                <div className="mt-3 flex items-center gap-2 text-[10px] font-semibold text-emerald-300">
+                  <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
+                  Admin workspace
+                </div>
               </div>
             </div>
 
             <button
               onClick={handleLogout}
-              className="mt-4 flex w-full items-center gap-3 rounded-xl px-4 py-3 text-sm font-semibold text-rose-600 transition hover:bg-rose-50"
+              className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl border border-slate-200/80 bg-white px-4 py-2.5 text-xs font-bold text-rose-600 transition hover:bg-rose-50 hover:border-rose-200 shadow-sm"
             >
               <span>↪</span>
-              Sign out
+              <span>Sign out</span>
             </button>
           </div>
         </aside>
 
-        {/* Main area */}
-        <main className="min-w-0 flex-1 lg:ml-[255px]">
-          {/* Top navigation */}
+        {/* ================================== */}
+        {/* MAIN WORKSPACE CONTENT */}
+        {/* ================================== */}
+        <main className="min-w-0 flex-1 lg:ml-[265px]">
+          {/* Header Bar */}
           <header className="sticky top-0 z-20 flex h-[76px] items-center justify-between border-b border-slate-200/80 bg-white/90 px-5 backdrop-blur-xl sm:px-8 lg:px-10">
             <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-50 text-xl text-indigo-700 lg:hidden">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-50 text-xl font-black text-indigo-700 lg:hidden">
                 D
               </div>
 
@@ -577,22 +624,22 @@ const fetchDirectory = useCallback(async () => {
                   DWJD Workspace
                 </p>
                 <p className="hidden text-xs text-slate-400 sm:block">
-                  Administration / Dashboard
+                  Administration / Overview Dashboard
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center gap-3 sm:gap-5">
+            <div className="flex items-center gap-3 sm:gap-4">
               <div className="hidden text-right sm:block">
                 <p className="text-xs font-bold text-slate-700">
                   {displayName}
                 </p>
-                <p className="mt-1 text-[10px] font-semibold uppercase tracking-wider text-indigo-600">
+                <p className="mt-0.5 text-[10px] font-semibold uppercase tracking-wider text-indigo-600">
                   {role === "gm" ? "General Manager" : "Administrator"}
                 </p>
               </div>
 
-              <div className="flex h-10 w-10 items-center justify-center rounded-full bg-gradient-to-br from-indigo-600 to-violet-600 text-sm font-extrabold text-white ring-4 ring-indigo-50">
+              <div className="flex h-10 w-10 items-center justify-center rounded-full bg-gradient-to-br from-indigo-600 to-violet-600 text-xs font-black text-white ring-4 ring-indigo-50 shadow-md">
                 {initials || "AD"}
               </div>
 
@@ -606,34 +653,33 @@ const fetchDirectory = useCallback(async () => {
           </header>
 
           <div className="mx-auto max-w-[1500px] px-5 py-7 sm:px-8 sm:py-9 lg:px-10">
-            {/* Welcome banner */}
+            {/* Hero Welcome Banner */}
             <motion.section
-              initial={{ opacity: 0, y: 14 }}
+              initial={{ opacity: 0, y: 16 }}
               animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.45 }}
-              className="relative overflow-hidden rounded-[28px] bg-gradient-to-br from-indigo-700 via-indigo-700 to-violet-800 p-6 text-white shadow-xl shadow-indigo-200/50 sm:p-9 lg:p-10"
+              transition={{ duration: 0.4 }}
+              className="relative overflow-hidden rounded-[28px] bg-gradient-to-br from-indigo-700 via-indigo-600 to-violet-800 p-7 text-white shadow-xl shadow-indigo-950/10 sm:p-9 lg:p-10"
             >
               <div className="pointer-events-none absolute -right-12 -top-24 h-72 w-72 rounded-full border-[45px] border-white/[0.06]" />
-
-              <div className="pointer-events-none absolute -bottom-28 right-36 h-60 w-60 rounded-full bg-violet-400/10 blur-3xl" />
+              <div className="pointer-events-none absolute -bottom-28 right-36 h-60 w-60 rounded-full bg-violet-400/20 blur-3xl" />
 
               <div className="relative z-10 flex flex-col justify-between gap-8 md:flex-row md:items-center">
                 <div>
-                  <div className="mb-4 inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/10 px-3 py-1.5 text-[10px] font-bold uppercase tracking-[0.18em] text-indigo-100">
-                    <span className="h-2 w-2 rounded-full bg-emerald-300" />
-                    Admin control panel
+                  <div className="mb-4 inline-flex items-center gap-2 rounded-full border border-white/20 bg-white/10 px-3.5 py-1.5 text-[10px] font-extrabold uppercase tracking-[0.2em] text-indigo-100 backdrop-blur-sm">
+                    <span className="h-2 w-2 rounded-full bg-emerald-400 animate-ping" />
+                    Admin Control Panel
                   </div>
 
-                  <h2 className="text-3xl font-black tracking-tight sm:text-4xl lg:text-[42px]">
+                  <h2 className="text-3xl font-black tracking-tight sm:text-4xl lg:text-[40px]">
                     Welcome back, {displayName.split(" ")[0]}!
                   </h2>
 
-                  <p className="mt-3 max-w-xl text-sm leading-6 text-indigo-100 sm:text-base">
+                  <p className="mt-3 max-w-xl text-sm leading-6 text-indigo-100/90 sm:text-base">
                     Manage your platform, monitor activity, and access your
-                    administrative tools from one place.
+                    administrative tools from one centralized place.
                   </p>
 
-                  <p className="mt-5 text-xs font-medium text-indigo-200">
+                  <p className="mt-4 text-xs font-medium text-indigo-200">
                     {today}
                   </p>
                 </div>
@@ -642,14 +688,15 @@ const fetchDirectory = useCallback(async () => {
                   <button
                     onClick={fetchDashboardStats}
                     disabled={loading}
-                    className="rounded-xl border border-white/20 bg-white/10 px-4 py-3 text-sm font-bold transition hover:bg-white/20 disabled:cursor-not-allowed disabled:opacity-60"
+                    className="flex items-center gap-2 rounded-xl border border-white/20 bg-white/10 px-4 py-3 text-sm font-bold text-white transition hover:bg-white/20 disabled:cursor-not-allowed disabled:opacity-60 backdrop-blur-sm"
                   >
-                    {loading ? "Refreshing..." : "↻ Refresh"}
+                    <span>{loading ? "↻" : "↻"}</span>
+                    <span>{loading ? "Refreshing..." : "Refresh"}</span>
                   </button>
 
                   <button
                     onClick={() => navigate("/admin/reports")}
-                    className="rounded-xl bg-white px-4 py-3 text-sm font-extrabold text-indigo-700 shadow-lg transition hover:-translate-y-0.5 hover:bg-indigo-50"
+                    className="rounded-xl bg-white px-5 py-3 text-sm font-extrabold text-indigo-700 shadow-lg shadow-indigo-950/20 transition hover:-translate-y-0.5 hover:bg-indigo-50"
                   >
                     View Reports ↗
                   </button>
@@ -657,38 +704,41 @@ const fetchDirectory = useCallback(async () => {
               </div>
             </motion.section>
 
-            {/* Stats heading */}
-            <section className="mt-9">
+            {/* Platform Overview Metrics */}
+            <section className="mt-10">
               <div className="mb-5 flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
                 <div>
-                  <p className="text-[10px] font-extrabold uppercase tracking-[0.2em] text-indigo-600">
-                    Platform overview
+                  <p className="text-[10px] font-extrabold uppercase tracking-[0.22em] text-indigo-600">
+                    Platform Overview
                   </p>
+                  <h3 className="mt-1 text-2xl font-black tracking-tight text-slate-900">
+                    Real-time Metrics
+                  </h3>
                 </div>
 
-                <div className="flex items-center gap-2 text-xs font-medium text-slate-400">
+                <div className="flex items-center gap-2 text-xs font-medium text-slate-500">
                   <span className="h-2 w-2 rounded-full bg-emerald-500" />
-                  {loading ? "Updating data..." : "Overview"}
+                  {loading ? "Updating data..." : "Live System Data"}
                 </div>
               </div>
 
               {error && (
                 <div
                   role="alert"
-                  className="mb-5 flex flex-col justify-between gap-4 rounded-2xl border border-amber-200 bg-amber-50 p-4 sm:flex-row sm:items-center"
+                  className="mb-6 flex flex-col justify-between gap-4 rounded-2xl border border-amber-200 bg-amber-50 p-4 sm:flex-row sm:items-center"
                 >
                   <div>
                     <p className="text-sm font-bold text-amber-900">
                       Unable to load dashboard statistics
                     </p>
-                    <p className="mt-1 break-words text-xs leading-5 text-amber-800">
+                    <p className="mt-1 break-words text-xs text-amber-800">
                       {error}
                     </p>
                   </div>
 
                   <button
                     onClick={fetchDashboardStats}
-                    className="shrink-0 rounded-xl bg-amber-100 px-4 py-2.5 text-xs font-bold text-amber-900 transition hover:bg-amber-200"
+                    className="shrink-0 rounded-xl bg-amber-100 px-4 py-2 text-xs font-bold text-amber-900 transition hover:bg-amber-200"
                   >
                     Try again
                   </button>
@@ -703,17 +753,17 @@ const fetchDirectory = useCallback(async () => {
                     animate={{ opacity: 1, y: 0 }}
                     transition={{
                       duration: 0.35,
-                      delay: index * 0.06,
+                      delay: index * 0.05,
                     }}
                     className="dashboard-card rounded-2xl border border-slate-200/80 bg-white p-5 sm:p-6"
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div>
-                        <p className="text-sm font-semibold text-slate-500">
+                        <p className="text-xs font-bold uppercase tracking-wider text-slate-400">
                           {card.title}
                         </p>
 
-                        <div className="mt-4 text-3xl font-black tracking-tight text-slate-900">
+                        <div className="mt-3 text-3xl font-black tracking-tight text-slate-900">
                           {loading && card.value === undefined ? (
                             <div className="h-9 w-24 animate-pulse rounded-lg bg-slate-100" />
                           ) : (
@@ -721,20 +771,20 @@ const fetchDirectory = useCallback(async () => {
                           )}
                         </div>
 
-                        <p className="mt-2 text-xs text-slate-400">
+                        <p className="mt-1.5 text-xs text-slate-400">
                           {card.description}
                         </p>
                       </div>
 
                       <div
-                        className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl ${
+                        className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl shadow-sm ${
                           {
-                            blue: "bg-blue-50 text-blue-600",
-                            violet: "bg-violet-50 text-violet-600",
-                            rose: "bg-rose-50 text-rose-600",
-                            amber: "bg-amber-50 text-amber-600",
-                            emerald: "bg-emerald-50 text-emerald-600",
-                            cyan: "bg-cyan-50 text-cyan-600",
+                            blue: "bg-blue-50 text-blue-600 border border-blue-100",
+                            violet: "bg-violet-50 text-violet-600 border border-violet-100",
+                            emerald: "bg-emerald-50 text-emerald-600 border border-emerald-100",
+                            amber: "bg-amber-50 text-amber-600 border border-amber-100",
+                            cyan: "bg-cyan-50 text-cyan-600 border border-cyan-100",
+                            rose: "bg-rose-50 text-rose-600 border border-rose-100",
                           }[card.color]
                         }`}
                       >
@@ -742,16 +792,16 @@ const fetchDirectory = useCallback(async () => {
                       </div>
                     </div>
 
-                    <div className="mt-5 h-1 overflow-hidden rounded-full bg-slate-100">
+                    <div className="mt-5 h-1.5 overflow-hidden rounded-full bg-slate-100">
                       <div
                         className={`h-full w-2/3 rounded-full ${
                           {
                             blue: "bg-blue-500",
                             violet: "bg-violet-500",
-                            rose: "bg-rose-500",
-                            amber: "bg-amber-500",
                             emerald: "bg-emerald-500",
+                            amber: "bg-amber-500",
                             cyan: "bg-cyan-500",
+                            rose: "bg-rose-500",
                           }[card.color]
                         }`}
                       />
@@ -761,19 +811,18 @@ const fetchDirectory = useCallback(async () => {
               </div>
             </section>
 
-           
-            {/* People directory: users, administrators, and riders */}
-            <section className="mt-10">
+            {/* People Directory */}
+            <section className="mt-12">
               <div className="mb-5 flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
                 <div>
-                  <p className="text-[10px] font-extrabold uppercase tracking-[0.2em] text-indigo-600">
-                    Directory
+                  <p className="text-[10px] font-extrabold uppercase tracking-[0.22em] text-indigo-600">
+                    Accounts Directory
                   </p>
-                  <h2 className="mt-2 text-2xl font-black tracking-tight text-slate-900">
-                    People & Accounts
-                  </h2>
+                  <h3 className="mt-1 text-2xl font-black tracking-tight text-slate-900">
+                    People & Records
+                  </h3>
                   <p className="mt-1 text-sm text-slate-500">
-                    View names, email addresses, phone numbers, and account status.
+                    Search and inspect registered users, administrators, and riders.
                   </p>
                 </div>
 
@@ -781,13 +830,15 @@ const fetchDirectory = useCallback(async () => {
                   type="button"
                   onClick={fetchDirectory}
                   disabled={directoryLoading[directoryTab]}
-                  className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-bold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                  className="flex items-center gap-2 rounded-xl border border-slate-200/80 bg-white px-4 py-2 text-xs font-bold text-slate-700 shadow-sm transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  {directoryLoading[directoryTab] ? "Loading..." : "↻ Refresh list"}
+                  <span>↻</span>
+                  <span>{directoryLoading[directoryTab] ? "Loading..." : "Refresh directory"}</span>
                 </button>
               </div>
 
-              <div className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white">
+              <div className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm">
+                {/* Tabs & Search Bar */}
                 <div className="flex flex-col gap-4 border-b border-slate-100 p-4 sm:p-5 lg:flex-row lg:items-center lg:justify-between">
                   <div className="flex flex-wrap gap-2">
                     {[
@@ -799,62 +850,62 @@ const fetchDirectory = useCallback(async () => {
                         key={tab.key}
                         type="button"
                         onClick={() => setDirectoryTab(tab.key)}
-                        className={`rounded-xl px-4 py-2.5 text-sm font-bold transition ${
+                        className={`flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold transition ${
                           directoryTab === tab.key
-                            ? "bg-indigo-600 text-white shadow-md shadow-indigo-100"
-                            : "bg-slate-50 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                            ? "bg-indigo-600 text-white shadow-md shadow-indigo-200"
+                            : "bg-slate-50 text-slate-600 hover:bg-slate-100 hover:text-slate-900"
                         }`}
                       >
-                        <span className="mr-2">{tab.icon}</span>
-                        {tab.label}
-                        <span className={`ml-2 rounded-lg px-2 py-0.5 text-xs ${
-                          directoryTab === tab.key
-                            ? "bg-white/20 text-white"
-                            : "bg-white text-slate-500"
-                        }`}>
+                        <span>{tab.icon}</span>
+                        <span>{tab.label}</span>
+                        <span
+                          className={`rounded-md px-1.5 py-0.5 text-[10px] font-extrabold ${
+                            directoryTab === tab.key
+                              ? "bg-white/20 text-white"
+                              : "bg-slate-200/60 text-slate-600"
+                          }`}
+                        >
                           {directoryData[tab.key].length}
                         </span>
                       </button>
                     ))}
                   </div>
 
-                  <label className="relative block w-full lg:max-w-sm">
-                    <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-lg text-slate-400">
-                      ⌕
+                  <div className="relative block w-full lg:max-w-sm">
+                    <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-sm text-slate-400">
+                      🔍
                     </span>
                     <input
                       type="search"
                       value={directorySearch}
-                      onChange={(event) => setDirectorySearch(event.target.value)}
+                      onChange={(e) => setDirectorySearch(e.target.value)}
                       placeholder="Search name, email, phone..."
-                      className="w-full rounded-xl border border-slate-200 bg-slate-50 py-3 pl-10 pr-4 text-sm outline-none transition placeholder:text-slate-400 focus:border-indigo-300 focus:bg-white focus:ring-4 focus:ring-indigo-50"
+                      className="w-full rounded-xl border border-slate-200/80 bg-slate-50 py-2.5 pl-10 pr-4 text-xs font-medium text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-indigo-400 focus:bg-white focus:ring-2 focus:ring-indigo-100"
                     />
-                  </label>
+                  </div>
                 </div>
 
+                {/* Directory Content */}
                 {directoryErrors[directoryTab] ? (
-                  <div role="alert" className="m-5 rounded-xl border border-rose-200 bg-rose-50 p-5">
+                  <div role="alert" className="m-5 rounded-2xl border border-rose-200 bg-rose-50 p-5">
                     <p className="text-sm font-bold text-rose-800">
                       Unable to load {directoryTab}
                     </p>
-                    <p className="mt-1 break-words text-sm text-rose-700">
+                    <p className="mt-1 text-xs text-rose-700">
                       {directoryErrors[directoryTab]}
-                    </p>
-                    <p className="mt-2 text-xs leading-5 text-rose-600">
-                      Confirm that GET {DIRECTORY_ENDPOINTS[directoryTab]} exists in your backend and returns a JSON array.
                     </p>
                     <button
                       type="button"
-                      onClick={() => fetchDirectory(directoryTab)}
-                      className="mt-4 rounded-lg bg-rose-100 px-3 py-2 text-xs font-bold text-rose-800 hover:bg-rose-200"
+                      onClick={fetchDirectory}
+                      className="mt-3 rounded-lg bg-rose-100 px-3 py-1.5 text-xs font-bold text-rose-800 hover:bg-rose-200"
                     >
                       Try again
                     </button>
                   </div>
                 ) : directoryLoading[directoryTab] ? (
-                  <div className="flex flex-col items-center justify-center py-16">
-                    <div className="h-9 w-9 animate-spin rounded-full border-2 border-indigo-100 border-t-indigo-600" />
-                    <p className="mt-4 text-sm text-slate-500">
+                  <div className="flex flex-col items-center justify-center py-20">
+                    <div className="h-8 w-8 animate-spin rounded-full border-2 border-indigo-200 border-t-indigo-600" />
+                    <p className="mt-3 text-xs font-medium text-slate-500">
                       Loading {directoryTab}...
                     </p>
                   </div>
@@ -867,21 +918,23 @@ const fetchDirectory = useCallback(async () => {
                         personEmail(person),
                         personPhone(person),
                         person?.username,
-                      ].some((value) => String(value || "").toLowerCase().includes(query))
+                      ].some((value) =>
+                        String(value || "").toLowerCase().includes(query)
+                      )
                     );
 
                     return records.length === 0 ? (
                       <div className="px-5 py-16 text-center">
-                        <div className="text-4xl">
+                        <div className="text-3xl text-slate-400">
                           {directoryTab === "users" ? "♙" : directoryTab === "admins" ? "🛡" : "🚴"}
                         </div>
-                        <h3 className="mt-3 font-bold text-slate-800">
-                          {query ? "No matching records" : `No ${directoryTab} found`}
-                        </h3>
-                        <p className="mt-1 text-sm text-slate-500">
+                        <h4 className="mt-2 text-sm font-bold text-slate-800">
+                          {query ? "No matching records found" : `No ${directoryTab} listed`}
+                        </h4>
+                        <p className="mt-1 text-xs text-slate-500">
                           {query
-                            ? "Try a different name, email address, or phone number."
-                            : "If you expect records here, verify the backend endpoint and response format."}
+                            ? "Try refining your search keyword."
+                            : "New records will automatically appear here once registered."}
                         </p>
                       </div>
                     ) : (
@@ -889,49 +942,72 @@ const fetchDirectory = useCallback(async () => {
                         <div className="overflow-x-auto">
                           <table className="w-full min-w-[760px] text-left">
                             <thead>
-                              <tr className="border-b border-slate-100 bg-slate-50/80">
-                                {["Name", "Email", "Phone Number", "Status", "Account ID"].map((heading) => (
-                                  <th key={heading} className="px-5 py-4 text-[10px] font-extrabold uppercase tracking-[0.15em] text-slate-400">
-                                    {heading}
-                                  </th>
-                                ))}
+                              <tr className="border-b border-slate-100 bg-slate-50/70 text-[10px] font-extrabold uppercase tracking-[0.16em] text-slate-400">
+                                <th className="px-5 py-3.5">Name</th>
+                                <th className="px-5 py-3.5">Email</th>
+                                <th className="px-5 py-3.5">Phone Number</th>
+                                <th className="px-5 py-3.5">Status</th>
+                                <th className="px-5 py-3.5">Account ID</th>
                               </tr>
                             </thead>
-                            <tbody className="divide-y divide-slate-100">
+                            <tbody className="divide-y divide-slate-100 text-xs">
                               {records.map((person, index) => {
-                                const id = person?._id || person?.id || person?.userId || person?.adminId;
+                                const id =
+                                  person?._id ||
+                                  person?.id ||
+                                  person?.userId ||
+                                  person?.adminId;
+
                                 const name = personName(person);
                                 const status = personStatus(person);
+
                                 const badgeClass =
                                   status === "Active" || status === "Verified"
-                                    ? "bg-emerald-50 text-emerald-700"
+                                    ? "bg-emerald-50 text-emerald-700 border border-emerald-200/60"
                                     : status === "Inactive" || status === "Unverified"
-                                      ? "bg-rose-50 text-rose-700"
-                                      : "bg-slate-100 text-slate-600";
+                                    ? "bg-rose-50 text-rose-700 border border-rose-200/60"
+                                    : "bg-slate-100 text-slate-600 border border-slate-200/60";
 
                                 return (
-                                  <tr key={id || `${personEmail(person)}-${index}`} className="transition hover:bg-slate-50/80">
-                                    <td className="px-5 py-4">
+                                  <tr
+                                    key={id || `${personEmail(person)}-${index}`}
+                                    className="transition hover:bg-slate-50/70"
+                                  >
+                                    <td className="px-5 py-3.5">
                                       <div className="flex items-center gap-3">
-                                        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-50 font-extrabold text-indigo-700">
+                                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-50 font-black text-indigo-700">
                                           {name.charAt(0).toUpperCase()}
                                         </div>
                                         <div>
-                                          <p className="text-sm font-bold text-slate-800">{name}</p>
+                                          <p className="font-bold text-slate-800">
+                                            {name}
+                                          </p>
                                           {person?.username && (
-                                            <p className="mt-1 text-xs text-slate-400">@{person.username}</p>
+                                            <p className="text-[11px] text-slate-400">
+                                              @{person.username}
+                                            </p>
                                           )}
                                         </div>
                                       </div>
                                     </td>
-                                    <td className="px-5 py-4 text-sm text-slate-600">{personEmail(person)}</td>
-                                    <td className="px-5 py-4 text-sm text-slate-600">{personPhone(person)}</td>
-                                    <td className="px-5 py-4">
-                                      <span className={`inline-flex rounded-full px-3 py-1 text-xs font-bold ${badgeClass}`}>
+
+                                    <td className="px-5 py-3.5 text-slate-600">
+                                      {personEmail(person)}
+                                    </td>
+
+                                    <td className="px-5 py-3.5 text-slate-600">
+                                      {personPhone(person)}
+                                    </td>
+
+                                    <td className="px-5 py-3.5">
+                                      <span
+                                        className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-bold ${badgeClass}`}
+                                      >
                                         {status}
                                       </span>
                                     </td>
-                                    <td className="px-5 py-4 font-mono text-xs text-slate-400">
+
+                                    <td className="px-5 py-3.5 font-mono text-[11px] text-slate-400">
                                       {id ? String(id).slice(-8) : "—"}
                                     </td>
                                   </tr>
@@ -940,7 +1016,8 @@ const fetchDirectory = useCallback(async () => {
                             </tbody>
                           </table>
                         </div>
-                        <div className="border-t border-slate-100 px-5 py-4 text-xs text-slate-400">
+
+                        <div className="border-t border-slate-100 px-5 py-3 text-xs text-slate-400">
                           Showing {records.length} of {directoryData[directoryTab].length} records
                         </div>
                       </>
@@ -951,11 +1028,8 @@ const fetchDirectory = useCallback(async () => {
             </section>
 
             {/* Footer */}
-            <footer className="mt-12 flex flex-col justify-between gap-2 border-t border-slate-200 py-6 text-xs text-slate-400 sm:flex-row">
-              <p>
-                © {new Date().getFullYear()} DWJD. All rights reserved.
-              </p>
-
+            <footer className="mt-14 flex flex-col justify-between gap-2 border-t border-slate-200 py-6 text-xs text-slate-400 sm:flex-row">
+              <p>© {new Date().getFullYear()} DWJD. All rights reserved.</p>
               <p>
                 Logged in as{" "}
                 <span className="font-bold text-slate-600">
