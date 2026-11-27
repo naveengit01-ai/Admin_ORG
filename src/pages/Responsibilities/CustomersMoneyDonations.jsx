@@ -1,5 +1,6 @@
-
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from "framer-motion";
 import {
   Search,
   RefreshCw,
@@ -23,16 +24,26 @@ import {
   CreditCard,
   RotateCcw,
   MessageSquare,
-  Filter,
+  LogOut,
+  Inbox,
 } from "lucide-react";
 
-import { BASE_URL, apiRequest } from "../../api.js";
+import { apiRequest } from "../../api.js";
+import {
+  ADMIN_LOGIN_PATH,
+  clearAdminSession,
+  isAuthError,
+  isSessionExpired,
+} from "../../utils/adminSession.js";
 
 const API = "/api/occasion-donations";
+const SESSION_ENDED = "SESSION_ENDED";
 
+// ============================================
+// HELPERS
+// ============================================
 const formatDate = (value) => {
   if (!value) return "—";
-
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "—";
 
@@ -45,7 +56,6 @@ const formatDate = (value) => {
 
 const formatMoney = (amount, currency = "INR") => {
   const value = Number(amount);
-
   if (!Number.isFinite(value)) return "—";
 
   return new Intl.NumberFormat("en-IN", {
@@ -57,27 +67,40 @@ const formatMoney = (amount, currency = "INR") => {
 
 const getId = (item) => item?._id || item?.id || "";
 
-const statusColors = {
-  pending_review: "bg-amber-50 text-amber-700",
-  approved: "bg-emerald-50 text-emerald-700",
-  rejected: "bg-rose-50 text-rose-700",
-  paid: "bg-emerald-50 text-emerald-700",
-  refunded: "bg-blue-50 text-blue-700",
-  refund_pending: "bg-amber-50 text-amber-700",
-  refund_failed: "bg-rose-50 text-rose-700",
-  not_scheduled: "bg-slate-100 text-slate-600",
-  scheduled: "bg-indigo-50 text-indigo-700",
-  sent: "bg-emerald-50 text-emerald-700",
-  failed: "bg-rose-50 text-rose-700",
+const STATUS_STYLES = {
+  pending_review: "bg-amber-50 text-amber-700 ring-amber-600/20",
+  approved: "bg-emerald-50 text-emerald-700 ring-emerald-600/20",
+  rejected: "bg-rose-50 text-rose-700 ring-rose-600/20",
+  paid: "bg-emerald-50 text-emerald-700 ring-emerald-600/20",
+  refunded: "bg-sky-50 text-sky-700 ring-sky-600/20",
+  refund_pending: "bg-amber-50 text-amber-700 ring-amber-600/20",
+  refund_failed: "bg-rose-50 text-rose-700 ring-rose-600/20",
+  not_scheduled: "bg-slate-100 text-slate-600 ring-slate-500/20",
+  scheduled: "bg-indigo-50 text-indigo-700 ring-indigo-600/20",
+  sent: "bg-emerald-50 text-emerald-700 ring-emerald-600/20",
+  failed: "bg-rose-50 text-rose-700 ring-rose-600/20",
 };
 
+const REVIEW_TABS = [
+  ["Pending review", "pending_review"],
+  ["Approved", "approved"],
+  ["Rejected", "rejected"],
+  ["All donations", "all"],
+];
+
+const focusRing =
+  "focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-teal-500/25";
+
+// ============================================
+// SMALL UI PIECES
+// ============================================
 function Badge({ value }) {
   const label = String(value || "unknown").replaceAll("_", " ");
 
   return (
     <span
-      className={`inline-flex rounded-full px-3 py-1 text-[11px] font-bold capitalize ${
-        statusColors[value] || "bg-slate-100 text-slate-600"
+      className={`inline-flex items-center rounded-full px-2.5 py-1 text-[11px] font-semibold capitalize ring-1 ring-inset ${
+        STATUS_STYLES[value] || "bg-slate-100 text-slate-600 ring-slate-500/20"
       }`}
     >
       {label}
@@ -85,21 +108,23 @@ function Badge({ value }) {
   );
 }
 
-function MetricCard({ title, value, subtitle, icon: Icon, color }) {
+function Spinner({ size = 16 }) {
+  return <RefreshCw size={size} className="animate-spin" />;
+}
+
+function MetricCard({ title, value, subtitle, icon: Icon, tone }) {
   return (
-    <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-      <div className="flex items-start justify-between">
-        <div>
-          <p className="text-xs font-bold uppercase tracking-wider text-slate-400">
-            {title}
-          </p>
-          <p className="mt-3 text-2xl font-black text-slate-900">
+    <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm transition-shadow hover:shadow-md">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-sm font-medium text-slate-500">{title}</p>
+          <p className="mt-2 truncate text-2xl font-extrabold tracking-tight text-slate-900">
             {value}
           </p>
           <p className="mt-1 text-xs text-slate-500">{subtitle}</p>
         </div>
-        <div className={`rounded-xl p-3 ${color}`}>
-          <Icon size={21} />
+        <div className={`rounded-xl p-3 ${tone}`}>
+          <Icon size={20} />
         </div>
       </div>
     </div>
@@ -108,13 +133,13 @@ function MetricCard({ title, value, subtitle, icon: Icon, color }) {
 
 function DetailRow({ icon: Icon, label, value }) {
   return (
-    <div className="flex items-start gap-3 border-b border-slate-100 py-3">
+    <div className="flex items-start gap-3 border-b border-slate-100 py-3 last:border-b-0">
       <div className="rounded-lg bg-slate-100 p-2 text-slate-500">
-        <Icon size={16} />
+        <Icon size={15} />
       </div>
       <div className="min-w-0 flex-1">
-        <p className="text-xs text-slate-400">{label}</p>
-        <p className="mt-1 break-words text-sm font-semibold text-slate-800">
+        <p className="text-xs text-slate-500">{label}</p>
+        <p className="mt-0.5 break-words text-sm font-semibold text-slate-800">
           {value || "—"}
         </p>
       </div>
@@ -122,279 +147,325 @@ function DetailRow({ icon: Icon, label, value }) {
   );
 }
 
-function DonationDetails({ donation, onClose }) {
-  const donor = donation.donorSnapshot || {};
-  const media = Array.isArray(donation.media) ? donation.media : [];
+function SectionTitle({ children }) {
+  return <h3 className="mb-2 text-sm font-bold text-slate-900">{children}</h3>;
+}
+
+function Button({ variant = "secondary", className = "", children, ...props }) {
+  const styles = {
+    primary: "bg-teal-600 text-white shadow-sm hover:bg-teal-700",
+    danger: "bg-rose-600 text-white shadow-sm hover:bg-rose-700",
+    soft: "bg-rose-50 text-rose-700 hover:bg-rose-100",
+    secondary: "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50",
+  };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 backdrop-blur-sm">
-      <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-3xl bg-white shadow-2xl">
-        <div className="flex items-center justify-between border-b p-5">
-          <div>
-            <p className="text-xs font-bold uppercase tracking-widest text-indigo-500">
-              Occasion donation
-            </p>
-            <h2 className="mt-1 text-xl font-black text-slate-900">
-              {donation.occasionTitle || donation.occasionType}
-            </h2>
-            <p className="mt-1 text-xs text-slate-500">
-              {donation.referenceCode || getId(donation)}
-            </p>
-          </div>
-
-          <button
-            onClick={onClose}
-            className="rounded-xl bg-slate-100 p-2 text-slate-500"
-          >
-            <X size={20} />
-          </button>
-        </div>
-
-        <div className="overflow-y-auto p-5 sm:p-7">
-          <div className="grid gap-3 sm:grid-cols-3">
-            <div className="rounded-2xl bg-emerald-50 p-4">
-              <p className="text-xs font-semibold text-emerald-700">
-                Donation amount
-              </p>
-              <p className="mt-2 text-2xl font-black text-emerald-800">
-                {formatMoney(donation.amount, donation.currency)}
-              </p>
-            </div>
-
-            <div className="rounded-2xl bg-amber-50 p-4">
-              <p className="mb-2 text-xs font-semibold text-amber-700">
-                Admin review
-              </p>
-              <Badge value={donation.adminStatus} />
-            </div>
-
-            <div className="rounded-2xl bg-blue-50 p-4">
-              <p className="mb-2 text-xs font-semibold text-blue-700">
-                Payment
-              </p>
-              <Badge value={donation.paymentStatus} />
-            </div>
-          </div>
-
-          <div className="mt-7 grid gap-8 md:grid-cols-2">
-            <section>
-              <h3 className="mb-3 text-sm font-black uppercase text-slate-500">
-                Donor information
-              </h3>
-              <DetailRow icon={UserRound} label="Name" value={donor.name} />
-              <DetailRow icon={Mail} label="Email" value={donor.email} />
-              <DetailRow icon={Phone} label="Phone" value={donor.phone} />
-            </section>
-
-            <section>
-              <h3 className="mb-3 text-sm font-black uppercase text-slate-500">
-                Recipient information
-              </h3>
-              <DetailRow
-                icon={UserRound}
-                label="Name"
-                value={donation.recipientName}
-              />
-              <DetailRow
-                icon={Mail}
-                label="Email"
-                value={donation.recipientEmail}
-              />
-              <DetailRow
-                icon={Phone}
-                label="Phone"
-                value={donation.recipientPhone}
-              />
-            </section>
-          </div>
-
-          <div className="mt-7 grid gap-8 md:grid-cols-2">
-            <section>
-              <h3 className="mb-3 text-sm font-black uppercase text-slate-500">
-                Occasion information
-              </h3>
-              <DetailRow
-                icon={Gift}
-                label="Occasion"
-                value={donation.occasionType}
-              />
-              <DetailRow
-                icon={FileText}
-                label="Title"
-                value={donation.occasionTitle}
-              />
-              <DetailRow
-                icon={CalendarDays}
-                label="Occasion date"
-                value={formatDate(donation.occasionDate)}
-              />
-              <DetailRow
-                icon={Clock}
-                label="Greeting scheduled at"
-                value={formatDate(donation.scheduledAt)}
-              />
-              <DetailRow
-                icon={Clock}
-                label="Selected greeting time"
-                value={`${donation.scheduledWishTime || "—"} IST`}
-              />
-              <DetailRow
-                icon={MessageSquare}
-                label="Dedication"
-                value={donation.dedicationName}
-              />
-            </section>
-
-            <section>
-              <h3 className="mb-3 text-sm font-black uppercase text-slate-500">
-                Payment information
-              </h3>
-              <DetailRow
-                icon={CreditCard}
-                label="Razorpay order ID"
-                value={donation.razorpayOrderId}
-              />
-              <DetailRow
-                icon={CreditCard}
-                label="Payment ID"
-                value={donation.razorpayPaymentId}
-              />
-              <DetailRow
-                icon={Clock}
-                label="Paid at"
-                value={formatDate(donation.paidAt)}
-              />
-              <DetailRow
-                icon={Clock}
-                label="Created at"
-                value={formatDate(donation.createdAt)}
-              />
-              <DetailRow
-                icon={Clock}
-                label="Refunded at"
-                value={formatDate(donation.refundedAt)}
-              />
-            </section>
-          </div>
-
-          {donation.donorMessage && (
-            <section className="mt-7">
-              <h3 className="mb-3 text-sm font-black uppercase text-slate-500">
-                Donor message
-              </h3>
-              <div className="rounded-2xl bg-slate-50 p-4 text-sm leading-7 text-slate-700">
-                {donation.donorMessage}
-              </div>
-            </section>
-          )}
-
-          {donation.rejectionReason && (
-            <section className="mt-7">
-              <h3 className="mb-3 text-sm font-black uppercase text-slate-500">
-                Rejection reason
-              </h3>
-              <div className="rounded-2xl bg-rose-50 p-4 text-sm text-rose-700">
-                {donation.rejectionReason}
-              </div>
-            </section>
-          )}
-
-          {donation.refundError && (
-            <section className="mt-4 rounded-xl bg-rose-50 p-4 text-sm text-rose-700">
-              Refund error: {donation.refundError}
-            </section>
-          )}
-
-          <section className="mt-7">
-            <h3 className="mb-3 text-sm font-black uppercase text-slate-500">
-              Uploaded media ({media.length})
-            </h3>
-
-            {media.length === 0 ? (
-              <p className="rounded-xl bg-slate-50 p-5 text-center text-sm text-slate-400">
-                No media uploaded.
-              </p>
-            ) : (
-              <div className="grid gap-4 sm:grid-cols-2">
-                {media.map((item, index) => {
-                  const isVideo =
-                    item.resourceType === "video" ||
-                    item.mimeType?.startsWith("video/");
-
-                  return (
-                    <div
-                      key={item._id || item.driveFileId || index}
-                      className="overflow-hidden rounded-xl border border-slate-200"
-                    >
-                      {isVideo ? (
-                        <video
-                          src={item.url}
-                          controls
-                          className="h-48 w-full bg-black object-contain"
-                        />
-                      ) : (
-                        <a
-                          href={item.url}
-                          target="_blank"
-                          rel="noreferrer"
-                        >
-                          <img
-                            src={item.url}
-                            alt={item.name || "Donation media"}
-                            className="h-48 w-full bg-slate-100 object-contain"
-                          />
-                        </a>
-                      )}
-
-                      <div className="flex items-center justify-between p-3">
-                        <span className="flex min-w-0 items-center gap-2 truncate text-xs font-semibold text-slate-700">
-                          {isVideo ? <Video size={15} /> : <ImageIcon size={15} />}
-                          {item.name || "Uploaded media"}
-                        </span>
-                        <a
-                          href={item.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="text-indigo-600"
-                        >
-                          <ExternalLink size={16} />
-                        </a>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-
-          <section className="mt-7 rounded-2xl bg-slate-50 p-4">
-            <h3 className="mb-3 text-sm font-black uppercase text-slate-500">
-              Greeting delivery
-            </h3>
-            <div className="flex flex-wrap items-center gap-3">
-              <Badge value={donation.greetingStatus} />
-              <span className="text-xs text-slate-500">
-                Attempts: {donation.greetingAttempts || 0}
-              </span>
-              {donation.greetingSentAt && (
-                <span className="text-xs text-slate-500">
-                  Sent: {formatDate(donation.greetingSentAt)}
-                </span>
-              )}
-            </div>
-            {donation.greetingLastError && (
-              <p className="mt-3 text-xs text-rose-600">
-                {donation.greetingLastError}
-              </p>
-            )}
-          </section>
-        </div>
-      </div>
-    </div>
+    <button
+      type="button"
+      className={`inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 ${focusRing} ${styles[variant]} ${className}`}
+      {...props}
+    >
+      {children}
+    </button>
   );
 }
 
+function IconButton({ className = "", ...props }) {
+  return (
+    <button
+      type="button"
+      className={`rounded-lg p-2 transition active:scale-95 disabled:opacity-50 ${focusRing} ${className}`}
+      {...props}
+    />
+  );
+}
+
+// Reusable modal with backdrop, Esc to close and enter/exit animation
+function Modal({ open, onClose, children, maxWidth = "max-w-lg", z = "z-50" }) {
+  const reduceMotion = useReducedMotion();
+
+  useEffect(() => {
+    if (!open) return undefined;
+
+    const onKey = (event) => event.key === "Escape" && onClose();
+    const previous = document.body.style.overflow;
+
+    document.body.style.overflow = "hidden";
+    window.addEventListener("keydown", onKey);
+
+    return () => {
+      document.body.style.overflow = previous;
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open, onClose]);
+
+  return (
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          className={`fixed inset-0 ${z} flex items-end justify-center bg-slate-950/60 p-0 backdrop-blur-sm sm:items-center sm:p-4`}
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.18 }}
+          onMouseDown={(event) => event.target === event.currentTarget && onClose()}
+        >
+          <motion.div
+            role="dialog"
+            aria-modal="true"
+            className={`flex max-h-[92vh] w-full ${maxWidth} flex-col overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:rounded-3xl`}
+            initial={reduceMotion ? false : { opacity: 0, y: 28, scale: 0.97 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 18, scale: 0.98 }}
+            transition={{ type: "spring", damping: 28, stiffness: 340 }}
+          >
+            {children}
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+}
+
+function ConfirmDialog({ config, onClose, busy }) {
+  const danger = config?.tone === "danger";
+  const Icon = config?.icon || ShieldCheck;
+
+  return (
+    <Modal open={Boolean(config)} onClose={busy ? () => {} : onClose} z="z-[70]" maxWidth="max-w-md">
+      {config && (
+        <div className="p-6">
+          <div
+            className={`mb-4 inline-flex rounded-xl p-3 ${
+              danger ? "bg-rose-50 text-rose-600" : "bg-teal-50 text-teal-600"
+            }`}
+          >
+            <Icon size={22} />
+          </div>
+          <h2 className="text-lg font-extrabold text-slate-900">{config.title}</h2>
+          <p className="mt-2 text-sm leading-6 text-slate-500">{config.body}</p>
+
+          <div className="mt-6 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+            <Button onClick={onClose} disabled={busy}>
+              Cancel
+            </Button>
+            <Button
+              variant={danger ? "danger" : "primary"}
+              onClick={config.onConfirm}
+              disabled={busy}
+            >
+              {busy && <Spinner />}
+              {config.confirmLabel}
+            </Button>
+          </div>
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+// ============================================
+// DONATION DETAILS MODAL
+// ============================================
+function DonationDetails({ donation, onClose, onApprove, onReject, busy }) {
+  const donor = donation.donorSnapshot || {};
+  const media = Array.isArray(donation.media) ? donation.media : [];
+  const canReview =
+    donation.adminStatus === "pending_review" && donation.paymentStatus === "paid";
+
+  return (
+    <>
+      <div className="flex items-start justify-between gap-4 border-b border-slate-100 p-5 sm:px-7">
+        <div className="min-w-0">
+          <p className="text-xs font-semibold text-teal-600">Occasion donation</p>
+          <h2 className="mt-1 truncate text-xl font-extrabold text-slate-900">
+            {donation.occasionTitle || donation.occasionType}
+          </h2>
+          <p className="mt-1 text-xs text-slate-500">
+            Ref {donation.referenceCode || getId(donation)}
+          </p>
+        </div>
+
+        <IconButton
+          onClick={onClose}
+          aria-label="Close details"
+          className="bg-slate-100 text-slate-500 hover:bg-slate-200"
+        >
+          <X size={20} />
+        </IconButton>
+      </div>
+
+      <div className="overflow-y-auto p-5 sm:p-7">
+        <div className="grid gap-3 sm:grid-cols-3">
+          <div className="rounded-2xl bg-emerald-50 p-4">
+            <p className="text-xs font-semibold text-emerald-700">Donation amount</p>
+            <p className="mt-2 text-2xl font-extrabold text-emerald-800">
+              {formatMoney(donation.amount, donation.currency)}
+            </p>
+          </div>
+          <div className="rounded-2xl bg-slate-50 p-4">
+            <p className="mb-2 text-xs font-semibold text-slate-500">Admin review</p>
+            <Badge value={donation.adminStatus} />
+          </div>
+          <div className="rounded-2xl bg-slate-50 p-4">
+            <p className="mb-2 text-xs font-semibold text-slate-500">Payment</p>
+            <Badge value={donation.paymentStatus} />
+          </div>
+        </div>
+
+        <div className="mt-7 grid gap-8 md:grid-cols-2">
+          <section>
+            <SectionTitle>Donor</SectionTitle>
+            <DetailRow icon={UserRound} label="Name" value={donor.name} />
+            <DetailRow icon={Mail} label="Email" value={donor.email} />
+            <DetailRow icon={Phone} label="Phone" value={donor.phone} />
+          </section>
+
+          <section>
+            <SectionTitle>Recipient</SectionTitle>
+            <DetailRow icon={UserRound} label="Name" value={donation.recipientName} />
+            <DetailRow icon={Mail} label="Email" value={donation.recipientEmail} />
+            <DetailRow icon={Phone} label="Phone" value={donation.recipientPhone} />
+          </section>
+        </div>
+
+        <div className="mt-7 grid gap-8 md:grid-cols-2">
+          <section>
+            <SectionTitle>Occasion</SectionTitle>
+            <DetailRow icon={Gift} label="Occasion" value={donation.occasionType} />
+            <DetailRow icon={FileText} label="Title" value={donation.occasionTitle} />
+            <DetailRow icon={CalendarDays} label="Occasion date" value={formatDate(donation.occasionDate)} />
+            <DetailRow icon={Clock} label="Greeting scheduled at" value={formatDate(donation.scheduledAt)} />
+            <DetailRow icon={Clock} label="Selected greeting time" value={`${donation.scheduledWishTime || "—"} IST`} />
+            <DetailRow icon={MessageSquare} label="Dedication" value={donation.dedicationName} />
+          </section>
+
+          <section>
+            <SectionTitle>Payment</SectionTitle>
+            <DetailRow icon={CreditCard} label="Razorpay order ID" value={donation.razorpayOrderId} />
+            <DetailRow icon={CreditCard} label="Payment ID" value={donation.razorpayPaymentId} />
+            <DetailRow icon={Clock} label="Paid at" value={formatDate(donation.paidAt)} />
+            <DetailRow icon={Clock} label="Created at" value={formatDate(donation.createdAt)} />
+            <DetailRow icon={Clock} label="Refunded at" value={formatDate(donation.refundedAt)} />
+          </section>
+        </div>
+
+        {donation.donorMessage && (
+          <section className="mt-7">
+            <SectionTitle>Donor message</SectionTitle>
+            <div className="rounded-2xl bg-slate-50 p-4 text-sm leading-7 text-slate-700">
+              {donation.donorMessage}
+            </div>
+          </section>
+        )}
+
+        {donation.rejectionReason && (
+          <section className="mt-7">
+            <SectionTitle>Rejection reason</SectionTitle>
+            <div className="rounded-2xl bg-rose-50 p-4 text-sm text-rose-700">
+              {donation.rejectionReason}
+            </div>
+          </section>
+        )}
+
+        {donation.refundError && (
+          <div className="mt-4 rounded-xl bg-rose-50 p-4 text-sm text-rose-700">
+            Refund error: {donation.refundError}
+          </div>
+        )}
+
+        <section className="mt-7">
+          <SectionTitle>Uploaded media ({media.length})</SectionTitle>
+
+          {media.length === 0 ? (
+            <p className="rounded-xl bg-slate-50 p-5 text-center text-sm text-slate-500">
+              No media was uploaded.
+            </p>
+          ) : (
+            <div className="grid gap-4 sm:grid-cols-2">
+              {media.map((item, index) => {
+                const isVideo =
+                  item.resourceType === "video" || item.mimeType?.startsWith("video/");
+
+                return (
+                  <div
+                    key={item._id || item.driveFileId || index}
+                    className="overflow-hidden rounded-xl border border-slate-200"
+                  >
+                    {isVideo ? (
+                      <video src={item.url} controls className="h-48 w-full bg-black object-contain" />
+                    ) : (
+                      <a href={item.url} target="_blank" rel="noreferrer">
+                        <img
+                          src={item.url}
+                          alt={item.name || "Donation media"}
+                          className="h-48 w-full bg-slate-100 object-contain"
+                        />
+                      </a>
+                    )}
+
+                    <div className="flex items-center justify-between gap-2 p-3">
+                      <span className="flex min-w-0 items-center gap-2 text-xs font-semibold text-slate-700">
+                        {isVideo ? <Video size={15} /> : <ImageIcon size={15} />}
+                        <span className="truncate">{item.name || "Uploaded media"}</span>
+                      </span>
+                      <a
+                        href={item.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        aria-label="Open media in a new tab"
+                        className="text-teal-600 hover:text-teal-700"
+                      >
+                        <ExternalLink size={16} />
+                      </a>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        <section className="mt-7 rounded-2xl bg-slate-50 p-4">
+          <SectionTitle>Greeting delivery</SectionTitle>
+          <div className="flex flex-wrap items-center gap-3">
+            <Badge value={donation.greetingStatus} />
+            <span className="text-xs text-slate-500">
+              Attempts: {donation.greetingAttempts || 0}
+            </span>
+            {donation.greetingSentAt && (
+              <span className="text-xs text-slate-500">
+                Sent: {formatDate(donation.greetingSentAt)}
+              </span>
+            )}
+          </div>
+          {donation.greetingLastError && (
+            <p className="mt-3 text-xs text-rose-600">{donation.greetingLastError}</p>
+          )}
+        </section>
+      </div>
+
+      {canReview && (
+        <div className="flex flex-col-reverse gap-3 border-t border-slate-100 bg-white p-4 sm:flex-row sm:justify-end sm:px-7">
+          <Button variant="soft" disabled={busy} onClick={() => onReject(donation)}>
+            <XCircle size={16} /> Reject and refund
+          </Button>
+          <Button variant="primary" disabled={busy} onClick={() => onApprove(donation)}>
+            {busy ? <Spinner /> : <CheckCircle2 size={16} />} Approve donation
+          </Button>
+        </div>
+      )}
+    </>
+  );
+}
+
+// ============================================
+// MAIN PAGE
+// ============================================
 export default function CustomersMoneyDonations() {
+  const navigate = useNavigate();
+  const reduceMotion = useReducedMotion();
+
   const [donations, setDonations] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -409,74 +480,126 @@ export default function CustomersMoneyDonations() {
   const [selectedDonation, setSelectedDonation] = useState(null);
   const [rejectingDonation, setRejectingDonation] = useState(null);
   const [rejectionReason, setRejectionReason] = useState("");
+  const [confirmConfig, setConfirmConfig] = useState(null);
 
-  const getAdminHeaders = () => {
-    const token = localStorage.getItem("adminToken");
+  // ============================================
+  // SESSION: LOGOUT / EXPIRY / 401
+  // ============================================
+  const endSession = useCallback(
+    (message) => {
+      clearAdminSession(); // removes adminToken, admin and adminVerifyEmail
+      navigate(ADMIN_LOGIN_PATH, { replace: true, state: message ? { message } : undefined });
+    },
+    [navigate]
+  );
 
-    if (!token) {
-      throw new Error("Admin session expired. Please log in again.");
-    }
+  const requestLogout = () =>
+    setConfirmConfig({
+      title: "Sign out of the admin portal?",
+      body: "You will need to sign in again to review donations.",
+      confirmLabel: "Sign out",
+      tone: "danger",
+      icon: LogOut,
+      onConfirm: () => endSession("You have been signed out."),
+    });
 
-    return {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
+  useEffect(() => {
+    const check = () => {
+      if (isSessionExpired(localStorage.getItem("adminToken"))) {
+        endSession("Your session expired. Please sign in again.");
+      }
     };
-  };
 
-  const checkResult = (result) => {
-    if (!result?.ok) {
-      throw new Error(
-        result?.message || "Something went wrong."
-      );
-    }
-    return result;
-  };
+    // Signing out in another tab signs out this tab too.
+    const onStorage = (event) => {
+      if (event.key === "adminToken" && !event.newValue) {
+        endSession("You have been signed out.");
+      }
+    };
+
+    check();
+    const timer = setInterval(check, 30000);
+    window.addEventListener("storage", onStorage);
+
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, [endSession]);
+
+  // Authenticated request. Clears the session if the token is missing, expired or rejected.
+  const request = useCallback(
+    async (path, options = {}) => {
+      const token = localStorage.getItem("adminToken");
+
+      if (isSessionExpired(token)) {
+        endSession("Your session expired. Please sign in again.");
+        throw new Error(SESSION_ENDED);
+      }
+
+      const result = await apiRequest(path, {
+        ...options,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          ...(options.body ? { "Content-Type": "application/json" } : {}),
+        },
+      });
+
+      if (isAuthError(result)) {
+        endSession("Your session expired. Please sign in again.");
+        throw new Error(SESSION_ENDED);
+      }
+
+      if (!result?.ok) {
+        throw new Error(result?.message || "Something went wrong.");
+      }
+
+      return result;
+    },
+    [endSession]
+  );
+
+  // Auto-dismiss success notices
+  useEffect(() => {
+    if (!notice) return undefined;
+    const timer = setTimeout(() => setNotice(""), 5000);
+    return () => clearTimeout(timer);
+  }, [notice]);
 
   // ============================================
   // LOAD DONATIONS
   // ============================================
-  const loadDonations = useCallback(async (isRefresh = false) => {
-    if (isRefresh) setRefreshing(true);
-    else setLoading(true);
+  const loadDonations = useCallback(
+    async (isRefresh = false) => {
+      if (isRefresh) setRefreshing(true);
+      else setLoading(true);
 
-    setError("");
+      setError("");
 
-    try {
-      const token = localStorage.getItem("adminToken");
-
-      if (!token) {
-        throw new Error("Admin session expired. Please log in again.");
-      }
-
-      const result = await apiRequest(
-        `${API}/admin?status=${encodeURIComponent(reviewFilter)}`,
-        {
+      try {
+        const result = await request(`${API}/admin?status=${encodeURIComponent(reviewFilter)}`, {
           method: "GET",
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
+        });
+
+        setDonations(Array.isArray(result.donations) ? result.donations : []);
+      } catch (err) {
+        if (err.message !== SESSION_ENDED) {
+          setError(err.message || "Unable to load donations.");
         }
-      );
-
-      checkResult(result);
-
-      setDonations(
-        Array.isArray(result.donations) ? result.donations : []
-      );
-    } catch (err) {
-      setError(err.message || "Unable to load donations.");
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, [reviewFilter]);
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [request, reviewFilter]
+  );
 
   useEffect(() => {
     loadDonations();
   }, [loadDonations]);
 
   // ============================================
-  // FILTER DONATIONS
+  // FILTER + METRICS
   // ============================================
   const filteredDonations = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -501,112 +624,86 @@ export default function CustomersMoneyDonations() {
         .join(" ")
         .toLowerCase();
 
-      const matchesSearch = !query || searchable.includes(query);
-      const matchesPayment =
-        paymentFilter === "all" ||
-        item.paymentStatus === paymentFilter;
-
-      return matchesSearch && matchesPayment;
+      return (
+        (!query || searchable.includes(query)) &&
+        (paymentFilter === "all" || item.paymentStatus === paymentFilter)
+      );
     });
   }, [donations, search, paymentFilter]);
 
-  // ============================================
-  // DASHBOARD METRICS
-  // ============================================
   const metrics = useMemo(() => {
-    const paid = donations.filter(
-      (item) => item.paymentStatus === "paid"
-    );
+    const paid = donations.filter((item) => item.paymentStatus === "paid");
 
     return {
       total: donations.length,
-      pending: donations.filter(
-        (item) => item.adminStatus === "pending_review"
-      ).length,
-      approved: donations.filter(
-        (item) => item.adminStatus === "approved"
-      ).length,
-      rejected: donations.filter(
-        (item) => item.adminStatus === "rejected"
-      ).length,
-      paidAmount: paid.reduce(
-        (total, item) => total + Number(item.amount || 0),
-        0
-      ),
+      pending: donations.filter((item) => item.adminStatus === "pending_review").length,
+      approved: donations.filter((item) => item.adminStatus === "approved").length,
+      rejected: donations.filter((item) => item.adminStatus === "rejected").length,
+      paidAmount: paid.reduce((total, item) => total + Number(item.amount || 0), 0),
     };
   }, [donations]);
 
   // ============================================
-  // APPROVE DONATION
+  // APPROVE
   // ============================================
-  const approveDonation = async (donation) => {
+  const approveDonation = (donation) => {
     const id = getId(donation);
 
-    if (!id) {
-      setError("Donation ID is missing.");
-      return;
-    }
+    if (!id) return setError("Donation ID is missing.");
+    if (donation.paymentStatus !== "paid") return setError("Only paid donations can be approved.");
+    if (donation.adminStatus !== "pending_review") return setError("This donation has already been reviewed.");
 
-    if (donation.paymentStatus !== "paid") {
-      setError("Only paid donations can be approved.");
-      return;
-    }
+    setConfirmConfig({
+      title: "Approve this donation?",
+      body: `${donation.referenceCode || "This donation"} will be approved and its greeting scheduled for ${formatDate(
+        donation.scheduledAt
+      )}.`,
+      confirmLabel: "Approve and schedule",
+      tone: "primary",
+      icon: CheckCircle2,
+      onConfirm: () => runApprove(id),
+    });
+  };
 
-    if (donation.adminStatus !== "pending_review") {
-      setError("This donation has already been reviewed.");
-      return;
-    }
-
-    const confirmed = window.confirm(
-      `Approve ${donation.referenceCode || "this donation"} and schedule its greeting?`
-    );
-
-    if (!confirmed) return;
-
+  const runApprove = async (id) => {
     setWorkingId(id);
     setError("");
     setNotice("");
 
     try {
-      const result = await apiRequest(
-        `${API}/admin/${encodeURIComponent(id)}/approve`,
-        {
-          method: "PATCH",
-          headers: getAdminHeaders(),
-        }
-      );
+      const result = await request(`${API}/admin/${encodeURIComponent(id)}/approve`, {
+        method: "PATCH",
+      });
 
-      checkResult(result);
-
-      setNotice(result.message || "Donation approved successfully.");
+      setNotice(result.message || "Donation approved.");
+      setConfirmConfig(null);
       setSelectedDonation(null);
 
       await loadDonations(true);
     } catch (err) {
-      setError(err.message || "Unable to approve donation.");
+      setConfirmConfig(null);
+      if (err.message !== SESSION_ENDED) setError(err.message || "Unable to approve donation.");
     } finally {
       setWorkingId("");
     }
   };
 
   // ============================================
-  // REJECT DONATION AND REFUND
+  // REJECT + REFUND
   // ============================================
+  const openReject = (donation) => {
+    setSelectedDonation(null);
+    setRejectingDonation(donation);
+    setRejectionReason("");
+  };
+
   const rejectDonation = async () => {
     if (!rejectingDonation) return;
 
     const id = getId(rejectingDonation);
 
     if (rejectionReason.trim().length < 5) {
-      setError("Please provide a rejection reason of at least 5 characters.");
-      return;
-    }
-
-    if (
-      !window.confirm(
-        "Reject this donation and initiate its Razorpay refund?"
-      )
-    ) {
+      setError("Enter a rejection reason of at least 5 characters.");
       return;
     }
 
@@ -615,154 +712,192 @@ export default function CustomersMoneyDonations() {
     setNotice("");
 
     try {
-      const result = await apiRequest(
-        `${API}/admin/${encodeURIComponent(id)}/reject`,
-        {
-          method: "PATCH",
-          headers: getAdminHeaders(),
-          body: JSON.stringify({
-            rejectionReason: rejectionReason.trim(),
-          }),
-        }
-      );
+      const result = await request(`${API}/admin/${encodeURIComponent(id)}/reject`, {
+        method: "PATCH",
+        body: JSON.stringify({ rejectionReason: rejectionReason.trim() }),
+      });
 
-      checkResult(result);
-
-      setNotice(
-        result.message || "Donation rejected. Refund process initiated."
-      );
-
+      setNotice(result.message || "Donation rejected. The refund has been started.");
       setRejectingDonation(null);
-      setSelectedDonation(null);
       setRejectionReason("");
 
       await loadDonations(true);
     } catch (err) {
-      setError(err.message || "Unable to reject donation.");
-      await loadDonations(true);
+      if (err.message !== SESSION_ENDED) {
+        setError(err.message || "Unable to reject donation.");
+        await loadDonations(true);
+      }
     } finally {
       setWorkingId("");
     }
   };
 
+  const adminName = (() => {
+    try {
+      return JSON.parse(localStorage.getItem("admin") || "{}")?.name || "";
+    } catch {
+      return "";
+    }
+  })();
+
+  const actionable = (item) =>
+    item.adminStatus === "pending_review" && item.paymentStatus === "paid";
+
+  // ============================================
+  // RENDER
+  // ============================================
   return (
-    <div className="min-h-screen bg-slate-50 px-4 py-6 sm:px-6 lg:px-8">
-      <div className="mx-auto max-w-7xl">
-
-        {/* HEADER */}
-        <div className="mb-8 flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-          <div>
-            <div className="mb-2 flex items-center gap-2 text-xs font-bold uppercase tracking-[0.2em] text-indigo-600">
-              <Gift size={15} />
-              DWJD Administration
+    <div className="min-h-screen bg-slate-50">
+      {/* TOP BAR */}
+      <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/85 backdrop-blur-md">
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-3 sm:px-6 lg:px-8">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-teal-600 text-white shadow-sm">
+              <Gift size={19} />
             </div>
-
-            <h1 className="text-2xl font-black text-slate-900 sm:text-3xl">
-              Occasion Donations
-            </h1>
-
-            <p className="mt-2 text-sm text-slate-500">
-              Review donations, verify recipient details, approve greetings,
-              and manage refunds.
-            </p>
+            <div className="min-w-0">
+              <p className="truncate text-sm font-bold text-slate-900">DWJD Administration</p>
+              <p className="truncate text-xs text-slate-500">
+                {adminName ? `Signed in as ${adminName}` : "Occasion donations"}
+              </p>
+            </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => loadDonations(true)}
-            disabled={refreshing || loading}
-            className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-5 py-3 text-sm font-bold text-slate-700 shadow-sm hover:bg-slate-100 disabled:opacity-50"
-          >
-            <RefreshCw
-              size={16}
-              className={refreshing ? "animate-spin" : ""}
-            />
-            Refresh
-          </button>
+          <div className="flex items-center gap-2">
+            <Button
+              onClick={() => loadDonations(true)}
+              disabled={refreshing || loading}
+              aria-label="Refresh donations"
+            >
+              <RefreshCw size={16} className={refreshing ? "animate-spin" : ""} />
+              <span className="hidden sm:inline">Refresh</span>
+            </Button>
+            <Button variant="soft" onClick={requestLogout} aria-label="Sign out">
+              <LogOut size={16} />
+              <span className="hidden sm:inline">Sign out</span>
+            </Button>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
+        <div className="mb-7">
+          <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
+            Occasion donations
+          </h1>
+          <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-500">
+            Verify recipient details, approve greetings and manage refunds. Times are shown in IST.
+          </p>
         </div>
 
         {/* ALERTS */}
-        {error && (
-          <div className="mb-5 flex items-start gap-3 rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700">
-            <AlertCircle size={19} />
-            <p className="flex-1">{error}</p>
-            <button onClick={() => setError("")}>
-              <X size={17} />
-            </button>
-          </div>
-        )}
+        <AnimatePresence initial={false}>
+          {error && (
+            <motion.div
+              key="error"
+              role="alert"
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: "auto" }}
+              exit={{ opacity: 0, height: 0 }}
+              className="overflow-hidden"
+            >
+              <div className="mb-5 flex items-start gap-3 rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700">
+                <AlertCircle size={18} className="mt-0.5 shrink-0" />
+                <p className="flex-1">{error}</p>
+                <button onClick={() => setError("")} aria-label="Dismiss error" className="rounded p-0.5 hover:bg-rose-100">
+                  <X size={16} />
+                </button>
+              </div>
+            </motion.div>
+          )}
 
-        {notice && (
-          <div className="mb-5 flex items-start gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-700">
-            <CheckCircle2 size={19} />
-            <p className="flex-1">{notice}</p>
-            <button onClick={() => setNotice("")}>
-              <X size={17} />
-            </button>
-          </div>
-        )}
+          {notice && (
+            <motion.div
+              key="notice"
+              role="status"
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: "auto" }}
+              exit={{ opacity: 0, height: 0 }}
+              className="overflow-hidden"
+            >
+              <div className="mb-5 flex items-start gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-700">
+                <CheckCircle2 size={18} className="mt-0.5 shrink-0" />
+                <p className="flex-1">{notice}</p>
+                <button onClick={() => setNotice("")} aria-label="Dismiss message" className="rounded p-0.5 hover:bg-emerald-100">
+                  <X size={16} />
+                </button>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         {/* METRICS */}
         <div className="mb-7 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          <MetricCard
-            title="Loaded donations"
-            value={metrics.total}
-            subtitle="Current review filter"
-            icon={Gift}
-            color="bg-indigo-50 text-indigo-600"
-          />
-
-          <MetricCard
-            title="Pending review"
-            value={metrics.pending}
-            subtitle="Awaiting admin decision"
-            icon={Clock}
-            color="bg-amber-50 text-amber-600"
-          />
-
-          <MetricCard
-            title="Approved"
-            value={metrics.approved}
-            subtitle="Approved donation requests"
-            icon={CheckCircle2}
-            color="bg-emerald-50 text-emerald-600"
-          />
-
+          <MetricCard title="Loaded donations" value={metrics.total} subtitle="In the current view" icon={Gift} tone="bg-teal-50 text-teal-600" />
+          <MetricCard title="Pending review" value={metrics.pending} subtitle="Waiting for a decision" icon={Clock} tone="bg-amber-50 text-amber-600" />
+          <MetricCard title="Approved" value={metrics.approved} subtitle="Greetings approved" icon={CheckCircle2} tone="bg-emerald-50 text-emerald-600" />
           <MetricCard
             title="Paid amount"
             value={formatMoney(metrics.paidAmount)}
-            subtitle={`${metrics.rejected} rejected in current results`}
+            subtitle={`${metrics.rejected} rejected in this view`}
             icon={IndianRupee}
-            color="bg-blue-50 text-blue-600"
+            tone="bg-sky-50 text-sky-600"
           />
         </div>
 
         {/* FILTERS */}
         <div className="mb-5 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
-          <div className="mb-4 flex items-center gap-2 text-sm font-bold text-slate-700">
-            <Filter size={17} className="text-indigo-500" />
-            Filters
-          </div>
+          <LayoutGroup>
+            <div
+              role="tablist"
+              aria-label="Review status"
+              className="mb-4 inline-flex max-w-full gap-1 overflow-x-auto rounded-xl bg-slate-100 p-1"
+            >
+              {REVIEW_TABS.map(([label, value]) => {
+                const active = reviewFilter === value;
 
-          <div className="grid gap-3 lg:grid-cols-[1fr_220px]">
+                return (
+                  <button
+                    key={value}
+                    role="tab"
+                    aria-selected={active}
+                    type="button"
+                    onClick={() => setReviewFilter(value)}
+                    className={`relative whitespace-nowrap rounded-lg px-4 py-2 text-sm font-semibold transition-colors ${focusRing} ${
+                      active ? "text-slate-900" : "text-slate-500 hover:text-slate-800"
+                    }`}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="review-tab"
+                        className="absolute inset-0 rounded-lg bg-white shadow-sm"
+                        transition={reduceMotion ? { duration: 0 } : { type: "spring", damping: 30, stiffness: 400 }}
+                      />
+                    )}
+                    <span className="relative">{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </LayoutGroup>
+
+          <div className="grid gap-3 lg:grid-cols-[1fr_240px]">
             <div className="relative">
-              <Search
-                size={18}
-                className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400"
-              />
+              <Search size={18} className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" />
               <input
                 type="search"
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
-                placeholder="Search donor, recipient, reference code, payment ID..."
-                className="w-full rounded-xl border border-slate-200 bg-white py-3 pl-11 pr-4 text-sm outline-none focus:border-indigo-400 focus:ring-4 focus:ring-indigo-50"
+                placeholder="Search donor, recipient, reference code or payment ID"
+                className="w-full rounded-xl border border-slate-200 bg-white py-3 pl-11 pr-4 text-sm outline-none transition placeholder:text-slate-400 hover:border-slate-300 focus:border-teal-500 focus:ring-4 focus:ring-teal-500/15"
               />
             </div>
 
             <select
               value={paymentFilter}
               onChange={(event) => setPaymentFilter(event.target.value)}
-              className="w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm outline-none"
+              aria-label="Filter by payment status"
+              className="w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm outline-none transition hover:border-slate-300 focus:border-teal-500 focus:ring-4 focus:ring-teal-500/15"
             >
               <option value="all">All payment statuses</option>
               <option value="paid">Paid</option>
@@ -771,75 +906,59 @@ export default function CustomersMoneyDonations() {
               <option value="refund_failed">Refund failed</option>
             </select>
           </div>
-
-          <div className="mt-4 flex flex-wrap gap-2">
-            {[
-              ["Pending review", "pending_review"],
-              ["Approved", "approved"],
-              ["Rejected", "rejected"],
-              ["All donations", "all"],
-            ].map(([label, value]) => (
-              <button
-                key={value}
-                type="button"
-                onClick={() => setReviewFilter(value)}
-                className={`rounded-xl px-4 py-2.5 text-xs font-bold transition ${
-                  reviewFilter === value
-                    ? "bg-slate-900 text-white"
-                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
         </div>
 
-        {/* DONATION TABLE */}
+        {/* TABLE */}
         <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
           <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
             <div>
-              <h2 className="font-black text-slate-900">
-                Donation requests
-              </h2>
-              <p className="mt-1 text-xs text-slate-500">
-                {filteredDonations.length} result(s)
-              </p>
+              <h2 className="font-bold text-slate-900">Donation requests</h2>
+              <p className="mt-0.5 text-xs text-slate-500">{filteredDonations.length} result(s)</p>
             </div>
-            <span className="text-xs text-slate-400">
-              Times shown in IST
-            </span>
+            {refreshing && (
+              <span className="flex items-center gap-2 text-xs text-slate-500">
+                <Spinner size={13} /> Updating
+              </span>
+            )}
           </div>
 
           {loading ? (
-            <div className="flex min-h-64 flex-col items-center justify-center gap-3">
-              <RefreshCw size={25} className="animate-spin text-indigo-500" />
-              <p className="text-sm text-slate-500">Loading donations...</p>
+            <div className="divide-y divide-slate-100" aria-busy="true">
+              {Array.from({ length: 5 }).map((_, index) => (
+                <div key={index} className="flex animate-pulse items-center gap-4 px-5 py-5">
+                  <div className="h-10 w-10 rounded-full bg-slate-100" />
+                  <div className="flex-1 space-y-2">
+                    <div className="h-3 w-1/3 rounded bg-slate-100" />
+                    <div className="h-3 w-1/2 rounded bg-slate-100" />
+                  </div>
+                  <div className="hidden h-6 w-20 rounded-full bg-slate-100 sm:block" />
+                </div>
+              ))}
             </div>
           ) : filteredDonations.length === 0 ? (
-            <div className="flex min-h-64 flex-col items-center justify-center p-6 text-center">
-              <Gift size={32} className="text-slate-300" />
-              <h3 className="mt-4 font-bold text-slate-800">
-                No donations found
-              </h3>
-              <p className="mt-1 text-sm text-slate-500">
-                Try changing the review filter or search term.
+            <div className="flex min-h-64 flex-col items-center justify-center p-8 text-center">
+              <div className="rounded-2xl bg-slate-100 p-4 text-slate-400">
+                <Inbox size={28} />
+              </div>
+              <h3 className="mt-4 font-bold text-slate-800">No donations found</h3>
+              <p className="mt-1 max-w-sm text-sm text-slate-500">
+                Try another review status, clear the search, or refresh the list.
               </p>
             </div>
           ) : (
             <>
-              {/* DESKTOP TABLE */}
+              {/* DESKTOP */}
               <div className="hidden overflow-x-auto lg:block">
                 <table className="w-full min-w-[1050px] text-left">
-                  <thead className="bg-slate-50 text-[11px] uppercase tracking-wider text-slate-400">
+                  <thead className="bg-slate-50 text-xs font-semibold text-slate-500">
                     <tr>
-                      <th className="px-5 py-4">Donor</th>
-                      <th className="px-5 py-4">Occasion</th>
-                      <th className="px-5 py-4">Recipient</th>
-                      <th className="px-5 py-4">Amount</th>
-                      <th className="px-5 py-4">Payment</th>
-                      <th className="px-5 py-4">Review</th>
-                      <th className="px-5 py-4 text-right">Actions</th>
+                      <th className="px-5 py-3.5">Donor</th>
+                      <th className="px-5 py-3.5">Occasion</th>
+                      <th className="px-5 py-3.5">Recipient</th>
+                      <th className="px-5 py-3.5">Amount</th>
+                      <th className="px-5 py-3.5">Payment</th>
+                      <th className="px-5 py-3.5">Review</th>
+                      <th className="px-5 py-3.5 text-right">Actions</th>
                     </tr>
                   </thead>
 
@@ -850,94 +969,65 @@ export default function CustomersMoneyDonations() {
                       const busy = workingId === id;
 
                       return (
-                        <tr key={id} className="hover:bg-slate-50">
+                        <tr key={id} className="transition-colors hover:bg-slate-50/80">
                           <td className="px-5 py-4">
-                            <p className="text-sm font-bold text-slate-800">
-                              {donor.name || "Unknown donor"}
-                            </p>
-                            <p className="mt-1 text-xs text-slate-500">
-                              {donor.email}
-                            </p>
-                            <p className="mt-1 text-[10px] font-semibold text-indigo-500">
-                              {item.referenceCode}
-                            </p>
+                            <p className="text-sm font-semibold text-slate-900">{donor.name || "Unknown donor"}</p>
+                            <p className="mt-0.5 text-xs text-slate-500">{donor.email}</p>
+                            <p className="mt-0.5 text-[11px] font-medium text-teal-600">{item.referenceCode}</p>
                           </td>
 
                           <td className="px-5 py-4">
-                            <p className="text-sm font-bold text-slate-800">
-                              {item.occasionType}
-                            </p>
-                            <p className="mt-1 max-w-48 truncate text-xs text-slate-500">
-                              {item.occasionTitle}
-                            </p>
-                            <p className="mt-1 text-xs text-slate-400">
-                              {formatDate(item.occasionDate)}
-                            </p>
+                            <p className="text-sm font-semibold text-slate-900">{item.occasionType}</p>
+                            <p className="mt-0.5 max-w-48 truncate text-xs text-slate-500">{item.occasionTitle}</p>
+                            <p className="mt-0.5 text-xs text-slate-400">{formatDate(item.occasionDate)}</p>
                           </td>
 
                           <td className="px-5 py-4">
-                            <p className="text-sm font-semibold text-slate-800">
-                              {item.recipientName}
-                            </p>
-                            <p className="mt-1 text-xs text-slate-500">
-                              {item.recipientEmail}
-                            </p>
+                            <p className="text-sm font-semibold text-slate-900">{item.recipientName}</p>
+                            <p className="mt-0.5 text-xs text-slate-500">{item.recipientEmail}</p>
                           </td>
 
-                          <td className="px-5 py-4 text-sm font-black text-slate-900">
+                          <td className="px-5 py-4 text-sm font-extrabold text-slate-900">
                             {formatMoney(item.amount, item.currency)}
                           </td>
 
-                          <td className="px-5 py-4">
-                            <Badge value={item.paymentStatus} />
-                          </td>
-
-                          <td className="px-5 py-4">
-                            <Badge value={item.adminStatus} />
-                          </td>
+                          <td className="px-5 py-4"><Badge value={item.paymentStatus} /></td>
+                          <td className="px-5 py-4"><Badge value={item.adminStatus} /></td>
 
                           <td className="px-5 py-4">
                             <div className="flex items-center justify-end gap-2">
-                              <button
-                                type="button"
+                              <IconButton
                                 onClick={() => setSelectedDonation(item)}
-                                className="rounded-lg border border-slate-200 p-2 text-slate-500 hover:bg-indigo-50 hover:text-indigo-600"
                                 title="View details"
+                                aria-label="View details"
+                                className="border border-slate-200 text-slate-500 hover:bg-teal-50 hover:text-teal-700"
                               >
                                 <Eye size={16} />
-                              </button>
+                              </IconButton>
 
-                              {item.adminStatus === "pending_review" &&
-                                item.paymentStatus === "paid" && (
-                                  <>
-                                    <button
-                                      type="button"
-                                      disabled={busy}
-                                      onClick={() => approveDonation(item)}
-                                      className="rounded-lg bg-emerald-600 p-2 text-white hover:bg-emerald-700 disabled:opacity-50"
-                                      title="Approve donation"
-                                    >
-                                      {busy ? (
-                                        <RefreshCw size={16} className="animate-spin" />
-                                      ) : (
-                                        <CheckCircle2 size={16} />
-                                      )}
-                                    </button>
+                              {actionable(item) && (
+                                <>
+                                  <IconButton
+                                    disabled={busy}
+                                    onClick={() => approveDonation(item)}
+                                    title="Approve donation"
+                                    aria-label="Approve donation"
+                                    className="bg-emerald-600 text-white shadow-sm hover:bg-emerald-700"
+                                  >
+                                    {busy ? <Spinner /> : <CheckCircle2 size={16} />}
+                                  </IconButton>
 
-                                    <button
-                                      type="button"
-                                      disabled={busy}
-                                      onClick={() => {
-                                        setRejectingDonation(item);
-                                        setRejectionReason("");
-                                      }}
-                                      className="rounded-lg bg-rose-50 p-2 text-rose-600 hover:bg-rose-100 disabled:opacity-50"
-                                      title="Reject and refund"
-                                    >
-                                      <XCircle size={16} />
-                                    </button>
-                                  </>
-                                )}
+                                  <IconButton
+                                    disabled={busy}
+                                    onClick={() => openReject(item)}
+                                    title="Reject and refund"
+                                    aria-label="Reject and refund"
+                                    className="bg-rose-50 text-rose-600 hover:bg-rose-100"
+                                  >
+                                    <XCircle size={16} />
+                                  </IconButton>
+                                </>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -947,174 +1037,157 @@ export default function CustomersMoneyDonations() {
                 </table>
               </div>
 
-              {/* MOBILE CARDS */}
+              {/* MOBILE */}
               <div className="divide-y divide-slate-100 lg:hidden">
-                {filteredDonations.map((item) => (
-                  <article key={getId(item)} className="p-4">
-                    <div className="flex items-start justify-between gap-3">
-                      <div>
-                        <p className="font-bold text-slate-900">
-                          {item.occasionTitle || item.occasionType}
-                        </p>
-                        <p className="mt-1 text-xs text-slate-500">
-                          {item.donorSnapshot?.name}
-                        </p>
-                        <p className="mt-1 text-[10px] text-indigo-500">
-                          {item.referenceCode}
+                {filteredDonations.map((item) => {
+                  const id = getId(item);
+                  const busy = workingId === id;
+
+                  return (
+                    <article key={id} className="p-4">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="truncate font-bold text-slate-900">{item.occasionTitle || item.occasionType}</p>
+                          <p className="mt-0.5 text-xs text-slate-500">{item.donorSnapshot?.name}</p>
+                          <p className="mt-0.5 text-[11px] font-medium text-teal-600">{item.referenceCode}</p>
+                        </div>
+                        <p className="shrink-0 text-sm font-extrabold text-slate-900">
+                          {formatMoney(item.amount, item.currency)}
                         </p>
                       </div>
-                      <p className="text-sm font-black text-slate-900">
-                        {formatMoney(item.amount, item.currency)}
-                      </p>
-                    </div>
 
-                    <div className="mt-4 grid grid-cols-2 gap-3 text-xs">
-                      <div>
-                        <p className="text-slate-400">Recipient</p>
-                        <p className="mt-1 font-semibold text-slate-700">
-                          {item.recipientName}
-                        </p>
+                      <div className="mt-4 grid grid-cols-2 gap-3 text-xs">
+                        <div>
+                          <p className="text-slate-400">Recipient</p>
+                          <p className="mt-0.5 font-semibold text-slate-700">{item.recipientName}</p>
+                        </div>
+                        <div>
+                          <p className="text-slate-400">Greeting time</p>
+                          <p className="mt-0.5 font-semibold text-slate-700">{formatDate(item.scheduledAt)}</p>
+                        </div>
                       </div>
-                      <div>
-                        <p className="text-slate-400">Greeting time</p>
-                        <p className="mt-1 font-semibold text-slate-700">
-                          {formatDate(item.scheduledAt)}
-                        </p>
+
+                      <div className="mt-4 flex flex-wrap gap-2">
+                        <Badge value={item.paymentStatus} />
+                        <Badge value={item.adminStatus} />
                       </div>
-                    </div>
 
-                    <div className="mt-4 flex flex-wrap gap-2">
-                      <Badge value={item.paymentStatus} />
-                      <Badge value={item.adminStatus} />
-                    </div>
+                      <div className="mt-4 flex flex-wrap gap-2">
+                        <Button className="!px-3 !py-2 !text-xs" onClick={() => setSelectedDonation(item)}>
+                          <Eye size={15} /> Details
+                        </Button>
 
-                    <div className="mt-4 flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedDonation(item)}
-                        className="inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-bold text-slate-600"
-                      >
-                        <Eye size={15} /> Details
-                      </button>
-
-                      {item.adminStatus === "pending_review" &&
-                        item.paymentStatus === "paid" && (
+                        {actionable(item) && (
                           <>
-                            <button
-                              type="button"
-                              onClick={() => approveDonation(item)}
-                              className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white"
-                            >
-                              <CheckCircle2 size={15} /> Approve
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setRejectingDonation(item);
-                                setRejectionReason("");
-                              }}
-                              className="inline-flex items-center gap-2 rounded-lg bg-rose-50 px-3 py-2 text-xs font-bold text-rose-600"
-                            >
+                            <Button variant="primary" className="!px-3 !py-2 !text-xs" disabled={busy} onClick={() => approveDonation(item)}>
+                              {busy ? <Spinner size={15} /> : <CheckCircle2 size={15} />} Approve
+                            </Button>
+                            <Button variant="soft" className="!px-3 !py-2 !text-xs" disabled={busy} onClick={() => openReject(item)}>
                               <XCircle size={15} /> Reject
-                            </button>
+                            </Button>
                           </>
                         )}
-                    </div>
-                  </article>
-                ))}
+                      </div>
+                    </article>
+                  );
+                })}
               </div>
             </>
           )}
         </div>
 
-        <div className="mt-5 flex items-start gap-3 rounded-2xl border border-indigo-100 bg-indigo-50 p-4 text-xs leading-6 text-indigo-800">
+        <div className="mt-5 flex items-start gap-3 rounded-2xl border border-teal-100 bg-teal-50 p-4 text-xs leading-6 text-teal-900">
           <ShieldCheck size={18} className="mt-0.5 shrink-0" />
           <p>
-            Only verified paid donations should be approved. Approval
-            schedules the greeting. Rejection initiates the refund
-            workflow handled by your backend.
+            Only approve donations with a verified payment. Approving schedules the greeting.
+            Rejecting starts the refund through your backend.
           </p>
         </div>
-      </div>
+      </main>
 
-      {/* DETAILS MODAL */}
-      {selectedDonation && (
-        <DonationDetails
-          donation={selectedDonation}
-          onClose={() => setSelectedDonation(null)}
-        />
-      )}
+      {/* DETAILS */}
+      <Modal open={Boolean(selectedDonation)} onClose={() => setSelectedDonation(null)} maxWidth="max-w-4xl">
+        {selectedDonation && (
+          <DonationDetails
+            donation={selectedDonation}
+            onClose={() => setSelectedDonation(null)}
+            onApprove={approveDonation}
+            onReject={openReject}
+            busy={workingId === getId(selectedDonation)}
+          />
+        )}
+      </Modal>
 
-      {/* REJECTION MODAL */}
-      {rejectingDonation && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/60 p-4">
-          <div className="w-full max-w-lg rounded-3xl bg-white p-6 shadow-2xl">
-            <div className="flex items-start justify-between">
+      {/* REJECT */}
+      <Modal
+        open={Boolean(rejectingDonation)}
+        onClose={() => !workingId && setRejectingDonation(null)}
+        z="z-[60]"
+      >
+        {rejectingDonation && (
+          <div className="p-6">
+            <div className="flex items-start justify-between gap-3">
               <div>
                 <div className="mb-3 inline-flex rounded-xl bg-rose-50 p-3 text-rose-600">
                   <RotateCcw size={22} />
                 </div>
-                <h2 className="text-xl font-black text-slate-900">
-                  Reject donation?
-                </h2>
+                <h2 className="text-xl font-extrabold text-slate-900">Reject this donation?</h2>
                 <p className="mt-2 text-sm leading-6 text-slate-500">
-                  A refund will be initiated for{" "}
+                  A refund of{" "}
                   <strong className="text-slate-800">
-                    {formatMoney(
-                      rejectingDonation.amount,
-                      rejectingDonation.currency
-                    )}
-                  </strong>.
+                    {formatMoney(rejectingDonation.amount, rejectingDonation.currency)}
+                  </strong>{" "}
+                  will be started through Razorpay.
                 </p>
               </div>
 
-              <button
+              <IconButton
                 onClick={() => setRejectingDonation(null)}
-                className="rounded-xl bg-slate-100 p-2 text-slate-500"
+                aria-label="Close"
+                className="bg-slate-100 text-slate-500 hover:bg-slate-200"
               >
                 <X size={19} />
-              </button>
+              </IconButton>
             </div>
 
-            <label className="mt-6 block text-sm font-bold text-slate-700">
-              Rejection reason
+            <label className="mt-6 block text-sm font-semibold text-slate-700">
+              Reason for rejection
               <textarea
                 rows={4}
+                autoFocus
                 value={rejectionReason}
                 onChange={(event) => setRejectionReason(event.target.value)}
-                placeholder="Explain the reason for rejection..."
-                className="mt-2 w-full resize-none rounded-xl border border-slate-200 p-4 text-sm outline-none focus:border-rose-400 focus:ring-4 focus:ring-rose-50"
+                placeholder="Explain why this donation is being rejected"
+                className="mt-2 w-full resize-none rounded-xl border border-slate-200 p-4 text-sm font-normal outline-none transition placeholder:text-slate-400 focus:border-rose-400 focus:ring-4 focus:ring-rose-500/10"
               />
             </label>
+            <p className="mt-1.5 text-xs text-slate-500">
+              {rejectionReason.trim().length}/5 characters minimum
+            </p>
 
             <div className="mt-6 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
-              <button
-                onClick={() => setRejectingDonation(null)}
-                className="rounded-xl border border-slate-200 px-5 py-3 text-sm font-bold text-slate-600"
-              >
+              <Button onClick={() => setRejectingDonation(null)} disabled={Boolean(workingId)}>
                 Cancel
-              </button>
-
-              <button
+              </Button>
+              <Button
+                variant="danger"
                 onClick={rejectDonation}
-                disabled={
-                  Boolean(workingId) ||
-                  rejectionReason.trim().length < 5
-                }
-                className="inline-flex items-center justify-center gap-2 rounded-xl bg-rose-600 px-5 py-3 text-sm font-bold text-white hover:bg-rose-700 disabled:opacity-50"
+                disabled={Boolean(workingId) || rejectionReason.trim().length < 5}
               >
-                {workingId ? (
-                  <RefreshCw size={16} className="animate-spin" />
-                ) : (
-                  <XCircle size={16} />
-                )}
-                Reject and initiate refund
-              </button>
+                {workingId ? <Spinner /> : <XCircle size={16} />}
+                Reject and start refund
+              </Button>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
+
+      {/* CONFIRM (approve / sign out) */}
+      <ConfirmDialog
+        config={confirmConfig}
+        busy={Boolean(workingId)}
+        onClose={() => setConfirmConfig(null)}
+      />
     </div>
   );
 }
