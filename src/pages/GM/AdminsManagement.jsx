@@ -111,7 +111,18 @@ function AdminManagement() {
     }
   }, []);
 
-  const isGM = String(currentAdmin?.user_type || "").toLowerCase() === "gm";
+
+const userType = String(currentAdmin?.user_type || "").toLowerCase();
+const adminRole = String(currentAdmin?.role || "").toLowerCase();
+
+const assignedRoles = Array.isArray(currentAdmin?.roles)
+  ? currentAdmin.roles.map((role) => String(role).toLowerCase())
+  : [];
+
+const isGM =
+  userType === "gm" ||
+  adminRole === "gm" ||
+  assignedRoles.includes("gm");
 
   const fetchAdmins = useCallback(
     async (isRefresh = false) => {
