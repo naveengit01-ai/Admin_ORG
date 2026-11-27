@@ -1,3 +1,4 @@
+
 import { useCallback, useEffect, useState } from "react";
 import { motion } from "framer-motion";
 import { useNavigate } from "react-router-dom";
@@ -7,6 +8,10 @@ import {
   downloadAdminReportCSV,
 } from "../../api.js";
 
+// ============================================
+// INITIAL REPORT DATA
+// ============================================
+
 const INITIAL_REPORT = {
   users: 0,
   riders: 0,
@@ -15,6 +20,10 @@ const INITIAL_REPORT = {
   admins: 0,
   activeAdmins: 0,
 };
+
+// ============================================
+// CSV EXPORT CONFIGURATION
+// ============================================
 
 const CSV_REPORTS = [
   {
@@ -53,6 +62,10 @@ const CSV_REPORTS = [
     filename: "dwjd-administrators.csv",
   },
 ];
+
+// ============================================
+// DASHBOARD SUMMARY CARDS
+// ============================================
 
 const SUMMARY_CARDS = [
   {
@@ -93,41 +106,86 @@ const SUMMARY_CARDS = [
   },
 ];
 
+// ============================================
+// HELPER: READ ADMIN SESSION
+// ============================================
+
+const getAdminSession = () => {
+  try {
+    const token = localStorage.getItem("adminToken");
+
+    const admin = JSON.parse(
+      localStorage.getItem("admin") || "null"
+    );
+
+    return { token, admin };
+  } catch {
+    return {
+      token: null,
+      admin: null,
+    };
+  }
+};
+
+// ============================================
+// HELPER: FORMAT NUMBERS
+// ============================================
+
+const formatNumber = (value) => {
+  return Number(value ?? 0).toLocaleString("en-IN");
+};
+
+// ============================================
+// REPORTS COMPONENT
+// ============================================
+
 export default function Reports() {
   const navigate = useNavigate();
 
   const [report, setReport] = useState(INITIAL_REPORT);
+
   const [loading, setLoading] = useState(true);
+
   const [error, setError] = useState("");
+
   const [exporting, setExporting] = useState("");
+
   const [exportMessage, setExportMessage] = useState("");
+
   const [exportError, setExportError] = useState("");
 
+  const [lastUpdated, setLastUpdated] = useState(null);
+
   // ============================================
-  // AUTHENTICATION
+  // 1. GENERAL MANAGER AUTHORIZATION
   // ============================================
 
   const checkAdminAccess = useCallback(() => {
-    const token = localStorage.getItem("adminToken");
-
-    let admin;
-
-    try {
-      admin = JSON.parse(
-        localStorage.getItem("admin") || "null"
-      );
-    } catch {
-      navigate("/admin/login", { replace: true });
-      return false;
-    }
+    const { token, admin } = getAdminSession();
 
     if (!token || !admin) {
-      navigate("/admin/login", { replace: true });
+      navigate("/admin/login", {
+        replace: true,
+      });
+
       return false;
     }
 
+    // Your MongoDB structure:
+    // user_type = "admin"
+    // role = "gm"
+
+    const userType = String(
+      admin.user_type || ""
+    ).trim().toLowerCase();
+
+    const adminRole = String(
+      admin.role || ""
+    ).trim().toLowerCase();
+
     if (
-      String(admin.user_type || "").toLowerCase() !== "gm"
+      userType !== "admin" ||
+      adminRole !== "gm"
     ) {
       setError(
         "Only the General Manager can view organization reports."
@@ -142,7 +200,8 @@ export default function Reports() {
   }, [navigate]);
 
   // ============================================
-  // LOAD REPORT SUMMARY
+  // 2. FETCH ORGANIZATION REPORTS
+  // GET /admin/reports/overview
   // ============================================
 
   const loadReports = useCallback(async () => {
@@ -157,31 +216,51 @@ export default function Reports() {
       const result = await getAdminReportsOverview();
 
       if (!result?.ok) {
-        if (
-          result?.httpStatus === 401 ||
-          result?.httpStatus === 403
-        ) {
-          if (result.httpStatus === 401) {
-            localStorage.removeItem("adminToken");
-            localStorage.removeItem("admin");
+        const status = result?.httpStatus;
 
-            navigate("/admin/login", {
-              replace: true,
-            });
+        if (status === 401) {
+          localStorage.removeItem("adminToken");
+          localStorage.removeItem("admin");
 
-            return;
-          }
+          navigate("/admin/login", {
+            replace: true,
+          });
 
+          return;
+        }
+
+        if (status === 403) {
           throw new Error(
             result.message ||
-              "You do not have permission to view reports."
+              "Your account is not authorized to view organization reports."
+          );
+        }
+
+        if (status === 404) {
+          throw new Error(
+            "Reports API endpoint not found. Verify GET /admin/reports/overview."
           );
         }
 
         throw new Error(
-          result?.message || "Unable to load reports."
+          result?.message ||
+            "Unable to retrieve organization reports."
         );
       }
+
+      // Backend response:
+      //
+      // {
+      //   status: "success",
+      //   stats: {
+      //     users: 10,
+      //     riders: 5,
+      //     donations: 20,
+      //     riderRequests: 3,
+      //     admins: 2,
+      //     activeAdmins: 2
+      //   }
+      // }
 
       const stats = result.stats || result.data || result;
 
@@ -199,7 +278,9 @@ export default function Reports() {
         ),
 
         riderRequests: Number(
-          stats.riderRequests ?? stats.totalRequests ?? 0
+          stats.riderRequests ??
+            stats.totalRequests ??
+            0
         ),
 
         admins: Number(
@@ -212,32 +293,51 @@ export default function Reports() {
             0
         ),
       });
+
+      setLastUpdated(new Date());
+
     } catch (err) {
-      console.error("DWJD reports error:", err);
+      console.error(
+        "DWJD Reports API Error:",
+        err
+      );
 
       setError(
-        err.message || "Unable to connect to the server."
+        err.message ||
+          "Unable to connect to the backend."
       );
+
     } finally {
       setLoading(false);
     }
   }, [checkAdminAccess, navigate]);
+
+  // ============================================
+  // 3. INITIAL LOAD
+  // ============================================
 
   useEffect(() => {
     loadReports();
   }, [loadReports]);
 
   // ============================================
-  // DOWNLOAD SUMMARY CSV
+  // 4. EXPORT SUMMARY CSV
   // ============================================
 
   const downloadSummaryCSV = () => {
+    if (loading || error) {
+      return;
+    }
+
     const rows = [
       ["Report", "Value"],
       ...SUMMARY_CARDS.map((card) => [
         card.title,
         report[card.key],
       ]),
+      [],
+      ["Generated At", new Date().toLocaleString()],
+      ["Generated By", "General Manager"],
     ];
 
     const csv = rows
@@ -260,20 +360,31 @@ export default function Reports() {
     );
 
     const url = window.URL.createObjectURL(blob);
+
     const link = document.createElement("a");
 
     link.href = url;
-    link.download = "dwjd-admin-summary.csv";
+
+    link.download = "dwjd-organization-summary.csv";
 
     document.body.appendChild(link);
+
     link.click();
+
     link.remove();
 
     window.URL.revokeObjectURL(url);
+
+    setExportMessage(
+      "Organization summary downloaded successfully."
+    );
+
+    setExportError("");
   };
 
   // ============================================
-  // DOWNLOAD COMPLETE DATA CSV
+  // 5. EXPORT COMPLETE DATABASE RECORDS
+  // GET /admin/reports/export/:type
   // ============================================
 
   const handleDownloadCSV = async (type) => {
@@ -281,12 +392,42 @@ export default function Reports() {
       return;
     }
 
+    if (exporting) {
+      return;
+    }
+
     setExporting(type);
+
     setExportMessage("");
+
     setExportError("");
 
     try {
-      await downloadAdminReportCSV(type);
+      const result = await downloadAdminReportCSV(type);
+
+      // IMPORTANT:
+      // The API helper returns an object.
+      // It does not necessarily throw when the request fails.
+
+      if (!result?.ok) {
+        const status = result?.httpStatus;
+
+        if (status === 401) {
+          localStorage.removeItem("adminToken");
+          localStorage.removeItem("admin");
+
+          navigate("/admin/login", {
+            replace: true,
+          });
+
+          return;
+        }
+
+        throw new Error(
+          result?.message ||
+            "Unable to download the CSV report."
+        );
+      }
 
       const selectedReport = CSV_REPORTS.find(
         (item) => item.type === type
@@ -295,38 +436,31 @@ export default function Reports() {
       setExportMessage(
         `${selectedReport?.title || "Report"} downloaded successfully.`
       );
-    } catch (err) {
-      console.error("CSV download error:", err);
 
-      setExportError(
-        err.message || "Unable to download the CSV report."
+    } catch (err) {
+      console.error(
+        "DWJD CSV Export Error:",
+        err
       );
 
-      if (
-        /authentication required|invalid or expired token|session is invalid/i.test(
-          err.message || ""
-        )
-      ) {
-        localStorage.removeItem("adminToken");
-        localStorage.removeItem("admin");
+      setExportError(
+        err.message ||
+          "Unable to download the CSV report."
+      );
 
-        navigate("/admin/login", {
-          replace: true,
-        });
-      }
     } finally {
       setExporting("");
     }
   };
 
   // ============================================
-  // PAGE UI
+  // 6. PAGE UI
   // ============================================
 
   return (
     <div className="relative min-h-screen overflow-hidden bg-[#080d19] px-4 py-8 text-white sm:px-8">
 
-      {/* Background effects */}
+      {/* BACKGROUND EFFECTS */}
 
       <div className="pointer-events-none absolute -left-40 top-20 h-96 w-96 rounded-full bg-cyan-500/10 blur-[120px]" />
 
@@ -334,9 +468,7 @@ export default function Reports() {
 
       <div className="relative z-10 mx-auto max-w-7xl">
 
-        {/* =====================================
-            HEADER
-        ===================================== */}
+        {/* HEADER */}
 
         <motion.header
           initial={{ opacity: 0, y: -15 }}
@@ -357,12 +489,19 @@ export default function Reports() {
               donations, riders, rider applications, and
               administrator accounts.
             </p>
+
+            <p className="mt-2 text-xs font-semibold text-cyan-400">
+              Authorized Access: General Manager
+            </p>
           </div>
 
           <div className="flex flex-wrap gap-3">
+
             <button
               type="button"
-              onClick={() => navigate("/admin/dashboard")}
+              onClick={() =>
+                navigate("/admin/dashboard")
+              }
               className="rounded-xl border border-white/10 bg-white/[0.03] px-4 py-3 text-sm font-semibold text-slate-300 transition hover:border-cyan-400/30 hover:bg-white/[0.07]"
             >
               ← Dashboard
@@ -371,17 +510,16 @@ export default function Reports() {
             <button
               type="button"
               onClick={downloadSummaryCSV}
-              disabled={loading}
+              disabled={loading || Boolean(error)}
               className="rounded-xl bg-cyan-500 px-5 py-3 text-sm font-bold text-slate-950 transition hover:bg-cyan-400 disabled:cursor-not-allowed disabled:opacity-50"
             >
               ↓ Export Summary
             </button>
+
           </div>
         </motion.header>
 
-        {/* =====================================
-            SUMMARY ERROR
-        ===================================== */}
+        {/* MAIN ERROR */}
 
         {error && (
           <motion.div
@@ -403,9 +541,7 @@ export default function Reports() {
           </motion.div>
         )}
 
-        {/* =====================================
-            ORGANIZATION OVERVIEW
-        ===================================== */}
+        {/* ORGANIZATION OVERVIEW */}
 
         <motion.section
           initial={{ opacity: 0, y: 12 }}
@@ -414,12 +550,23 @@ export default function Reports() {
           className="mt-8 flex flex-col justify-between gap-4 rounded-2xl border border-white/[0.08] bg-slate-900/60 p-5 sm:flex-row sm:items-center"
         >
           <div>
+
             <div className="flex items-center gap-3">
-              <span className="h-2.5 w-2.5 rounded-full bg-cyan-400 shadow-[0_0_12px_rgba(34,211,238,0.7)]" />
+
+              <span
+                className={`h-2.5 w-2.5 rounded-full ${
+                  error
+                    ? "bg-red-400"
+                    : loading
+                      ? "bg-amber-400"
+                      : "bg-cyan-400 shadow-[0_0_12px_rgba(34,211,238,0.7)]"
+                }`}
+              />
 
               <p className="font-bold">
                 Organization Overview
               </p>
+
             </div>
 
             <p className="mt-2 text-sm text-slate-400">
@@ -427,8 +574,15 @@ export default function Reports() {
                 ? "Retrieving the latest report..."
                 : error
                   ? "Unable to retrieve the latest report."
-                  : "Report data retrieved from the backend."}
+                  : "Report data retrieved successfully."}
             </p>
+
+            {lastUpdated && !loading && !error && (
+              <p className="mt-2 text-xs text-slate-500">
+                Last updated: {lastUpdated.toLocaleString()}
+              </p>
+            )}
+
           </div>
 
           <button
@@ -439,14 +593,15 @@ export default function Reports() {
           >
             {loading ? "Loading..." : "↻ Refresh"}
           </button>
+
         </motion.section>
 
-        {/* =====================================
-            SUMMARY CARDS
-        ===================================== */}
+        {/* SUMMARY STATISTICS */}
 
         <section className="mt-7">
+
           <div className="mb-5">
+
             <p className="text-xs font-bold uppercase tracking-[0.25em] text-slate-500">
               Summary Statistics
             </p>
@@ -454,10 +609,13 @@ export default function Reports() {
             <h2 className="mt-2 text-xl font-black">
               Organization at a Glance
             </h2>
+
           </div>
 
           <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
+
             {SUMMARY_CARDS.map((card, index) => (
+
               <motion.div
                 key={card.key}
                 initial={{ opacity: 0, y: 18 }}
@@ -469,7 +627,9 @@ export default function Reports() {
                 whileHover={{ y: -4 }}
                 className="group rounded-2xl border border-white/[0.08] bg-slate-900/70 p-6 transition hover:border-cyan-400/25 hover:bg-slate-900"
               >
+
                 <div className="flex items-center justify-between">
+
                   <span className="flex h-14 w-14 items-center justify-center rounded-2xl border border-white/[0.06] bg-white/[0.04] text-3xl transition group-hover:border-cyan-400/20 group-hover:bg-cyan-400/10">
                     {card.icon}
                   </span>
@@ -477,6 +637,7 @@ export default function Reports() {
                   <span className="rounded-full border border-white/[0.06] px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
                     Report
                   </span>
+
                 </div>
 
                 <h3 className="mt-6 text-sm font-semibold text-slate-400">
@@ -486,25 +647,27 @@ export default function Reports() {
                 <p className="mt-2 text-4xl font-black tracking-tight text-cyan-400">
                   {loading
                     ? "..."
-                    : Number(
-                        report[card.key] ?? 0
-                      ).toLocaleString("en-IN")}
+                    : formatNumber(report[card.key])}
                 </p>
 
                 <p className="mt-3 text-xs text-slate-500">
                   {card.description}
                 </p>
+
               </motion.div>
+
             ))}
+
           </div>
+
         </section>
 
-        {/* =====================================
-            COMPLETE CSV EXPORTS
-        ===================================== */}
+        {/* COMPLETE DATA EXPORTS */}
 
         <section className="mt-12">
+
           <div className="mb-6">
+
             <p className="text-xs font-bold uppercase tracking-[0.3em] text-cyan-400">
               Complete Data Exports
             </p>
@@ -514,15 +677,17 @@ export default function Reports() {
             </h2>
 
             <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-400">
-              Download individual CSV files containing the
-              records stored in your database. Authentication
-              secrets must be excluded by the backend.
+              Download individual CSV files containing records
+              stored in your database. Sensitive authentication
+              information must be excluded by the backend.
             </p>
+
           </div>
 
-          {/* Export success */}
+          {/* EXPORT SUCCESS */}
 
           {exportMessage && (
+
             <motion.div
               initial={{ opacity: 0, y: 8 }}
               animate={{ opacity: 1, y: 0 }}
@@ -531,17 +696,20 @@ export default function Reports() {
             >
               ✓ {exportMessage}
             </motion.div>
+
           )}
 
-          {/* Export error */}
+          {/* EXPORT ERROR */}
 
           {exportError && (
+
             <motion.div
               initial={{ opacity: 0, y: 8 }}
               animate={{ opacity: 1, y: 0 }}
               role="alert"
               className="mb-5 flex flex-col justify-between gap-3 rounded-xl border border-red-500/20 bg-red-500/10 p-4 text-sm text-red-300 sm:flex-row sm:items-center"
             >
+
               <span>{exportError}</span>
 
               <button
@@ -551,14 +719,22 @@ export default function Reports() {
               >
                 Dismiss
               </button>
+
             </motion.div>
+
           )}
 
+          {/* EXPORT CARDS */}
+
           <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
+
             {CSV_REPORTS.map((item, index) => {
-              const isExporting = exporting === item.type;
+
+              const isExporting =
+                exporting === item.type;
 
               return (
+
                 <motion.div
                   key={item.type}
                   initial={{ opacity: 0, y: 15 }}
@@ -569,7 +745,9 @@ export default function Reports() {
                   whileHover={{ y: -3 }}
                   className="group rounded-2xl border border-white/[0.08] bg-slate-900/70 p-5 transition hover:border-cyan-400/30 hover:bg-slate-900"
                 >
+
                   <div className="flex items-center justify-between">
+
                     <span className="flex h-14 w-14 items-center justify-center rounded-2xl border border-white/[0.06] bg-white/[0.04] text-3xl">
                       {item.icon}
                     </span>
@@ -577,6 +755,7 @@ export default function Reports() {
                     <span className="rounded-full border border-cyan-400/20 bg-cyan-400/5 px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-cyan-300">
                       CSV
                     </span>
+
                   </div>
 
                   <h3 className="mt-5 text-lg font-bold">
@@ -596,38 +775,56 @@ export default function Reports() {
                     onClick={() =>
                       handleDownloadCSV(item.type)
                     }
-                    disabled={Boolean(exporting) || loading}
+                    disabled={
+                      Boolean(exporting) ||
+                      loading ||
+                      Boolean(error)
+                    }
                     className="mt-5 flex w-full items-center justify-center gap-2 rounded-xl bg-cyan-500 px-4 py-3 text-sm font-bold text-slate-950 transition hover:bg-cyan-400 disabled:cursor-not-allowed disabled:opacity-50"
                   >
+
                     {isExporting ? (
+
                       <>
                         <span className="h-4 w-4 animate-spin rounded-full border-2 border-slate-950/30 border-t-slate-950" />
 
                         Preparing CSV...
                       </>
+
                     ) : (
+
                       <>
                         <span>↓</span>
 
                         Download CSV
                       </>
+
                     )}
+
                   </button>
+
                 </motion.div>
+
               );
+
             })}
+
           </div>
+
         </section>
 
-        {/* =====================================
-            SECURITY NOTICE
-        ===================================== */}
+        {/* SECURITY NOTICE */}
 
         <div className="mt-8 rounded-2xl border border-amber-400/15 bg-amber-400/[0.04] p-4">
+
           <div className="flex items-start gap-3">
-            <span className="text-xl">🔒</span>
+
+            <span className="text-xl">
+              🔒
+            </span>
 
             <div>
+
               <p className="text-sm font-bold text-amber-200">
                 Secure Data Exports
               </p>
@@ -636,23 +833,34 @@ export default function Reports() {
                 Exported files may contain personal or donation
                 information. Keep them private and share them
                 only with authorized personnel. The backend must
-                exclude usernames, passwords, OTPs, and
-                authentication tokens.
+                exclude passwords, OTPs, usernames where
+                inappropriate, and authentication tokens.
               </p>
+
             </div>
+
           </div>
+
         </div>
 
-        {/* =====================================
-            FOOTER
-        ===================================== */}
+        {/* FOOTER */}
 
         <footer className="mt-12 border-t border-white/[0.08] pt-6 text-center text-xs text-slate-500">
-          DWJD Administration Portal · Reports
+
+          DWJD Administration Portal
+
           <span className="mx-2">·</span>
+
+          Reports
+
+          <span className="mx-2">·</span>
+
           Organization Analytics
+
         </footer>
+
       </div>
+
     </div>
   );
 }
